@@ -79,6 +79,7 @@ class VehicleAssessmentRead(VehicleAssessmentCreate):
     document_verification_source: str = Field(default="self_reported_unverified")
     disclaimer_text: str = Field(default="")
     legal_disclaimer_version: str = Field(default="CMVR-AIS-Advisory-v2.0")
+    user_id: Optional[UUID] = None
     created_at: datetime
 
 
@@ -87,3 +88,11 @@ class VehicleStandardsResponse(BaseModel):
     standards: Dict[str, Any]
     disclaimer: str
     version: str
+
+
+class VehicleAssessmentListResponse(BaseModel):
+    """Paginated response schema for historical vehicle assessments."""
+    total: int = Field(..., ge=0, description="Total matching assessments count")
+    skip: int = Field(..., ge=0, description="Offset used in pagination")
+    limit: int = Field(..., ge=1, description="Page limit used")
+    items: List[VehicleAssessmentRead] = Field(default_factory=list, description="List of vehicle assessments")

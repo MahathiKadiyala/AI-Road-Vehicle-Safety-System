@@ -19,11 +19,17 @@ from app.models.hazard import Hazard
 from app.models.hospital import Hospital
 from app.schemas.hazard import HazardDensityResponse, NearbyHazardSummary
 from app.schemas.hospital import NearbyHospitalItem, NearbyHospitalsResponse
+from app.schemas.routes import (
+    GeoJSONLineString,
+    RouteHazardMatch,
+    RouteHazardQueryResult,
+)
 
 logger = logging.getLogger("roadsafety.spatial")
 
 # Earth mean radius in meters (WGS84 spherical approximation)
 EARTH_RADIUS_METERS = 6371000.0
+ROUTE_HAZARD_ACTIVE_STATUSES = ("reported", "verified", "in_progress")
 
 
 class SpatialServiceError(Exception):
@@ -111,6 +117,100 @@ def bounding_box_for_radius(
 
 class SpatialService:
     """Service for nearby hazard queries and density analysis."""
+
+    async def query_hazards_along_route(
+        self,
+        db: AsyncSession,
+        route_geometry: GeoJSONLineString,
+        corridor_width_meters: float = 30.0,
+        limit: int = 100,
+    ) -> RouteHazardQueryResult:
+        """Return active hazard records within a meter-based LineString corridor."""
+        if not math.isfinite(corridor_width_meters) or not 1.0 <= corridor_width_meters <= 1000.0:
+            raise ValueError("Route corridor width must be between 1m and 1,000m.")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 500:
+            raise ValueError("Route hazard result limit must be between 1 and 500.")
+
+        coordinates = route_geometry.coordinates
+        line_wkt = "LINESTRING(" + ", ".join(
+            f"{longitude:.12g} {latitude:.12g}"
+            for longitude, latitude in coordinates
+        ) + ")"
+        route_geography = cast(WKTElement(line_wkt, srid=4326), Geography)
+        hazard_geography = cast(Hazard.geom, Geography)
+        distance_column = func.ST_Distance(
+            hazard_geography, route_geography
+        ).label("distance_from_route_meters")
+
+        try:
+            missing_result = await db.execute(
+                select(func.count(Hazard.id)).where(
+                    Hazard.geom.is_(None), Hazard.status.in_(ROUTE_HAZARD_ACTIVE_STATUSES)
+                )
+            )
+            missing_geometry_count = int(missing_result.scalar() or 0)
+
+            statement = (
+                select(Hazard, distance_column)
+                .where(
+                    Hazard.geom.isnot(None),
+                    Hazard.status.in_(ROUTE_HAZARD_ACTIVE_STATUSES),
+                    func.ST_DWithin(
+                        hazard_geography,
+                        route_geography,
+                        corridor_width_meters,
+                    ),
+                )
+                .distinct()
+                .order_by(distance_column.asc(), Hazard.id.asc())
+                .limit(limit + 1)
+            )
+            result = await db.execute(statement)
+            rows = result.all()
+        except Exception as exc:
+            logger.error("PostGIS route corridor query failed: %s", exc, exc_info=True)
+            raise SpatialServiceUnavailableError(
+                "PostGIS route corridor query is unavailable."
+            ) from exc
+
+        unique_matches: Dict[UUID, RouteHazardMatch] = {}
+        for row in rows:
+            try:
+                hazard: Hazard = row[0]
+                distance = row[1]
+                distance_meters = float(distance)
+                if not math.isfinite(distance_meters) or distance_meters < 0.0:
+                    raise ValueError("Invalid distance value.")
+                if hazard.id in unique_matches:
+                    continue
+                unique_matches[hazard.id] = RouteHazardMatch(
+                    id=hazard.id,
+                    title=hazard.title,
+                    hazard_type=hazard.hazard_type,
+                    severity=hazard.severity,
+                    status=hazard.status,
+                    source=hazard.source,
+                    latitude=hazard.latitude,
+                    longitude=hazard.longitude,
+                    created_at=hazard.created_at,
+                    updated_at=hazard.updated_at,
+                    distance_from_route_meters=distance_meters,
+                )
+            except (AttributeError, IndexError, OverflowError, TypeError, ValueError) as exc:
+                logger.error("PostGIS returned invalid route hazard evidence: %s", exc)
+                raise SpatialServiceError(
+                    "PostGIS returned invalid route hazard evidence."
+                ) from exc
+
+        ordered_matches = sorted(
+            unique_matches.values(),
+            key=lambda match: (match.distance_from_route_meters, str(match.id)),
+        )
+        return RouteHazardQueryResult(
+            hazards=ordered_matches[:limit],
+            has_more=len(ordered_matches) > limit,
+            missing_geometry_count=missing_geometry_count,
+        )
 
     async def query_hazard_density(
         self,
@@ -201,7 +301,11 @@ class SpatialService:
     async def _count_missing_geometries(self, db: AsyncSession) -> int:
         """Count records where geom is NULL."""
         try:
-            res = await db.execute(select(func.count(Hazard.id)).where(Hazard.geom.is_(None)))
+            res = await db.execute(
+                select(func.count(Hazard.id)).where(
+                    Hazard.geom.is_(None), Hazard.status.in_(ROUTE_HAZARD_ACTIVE_STATUSES)
+                )
+            )
             val = res.scalar()
             return int(val) if val is not None else 0
         except Exception:
@@ -230,6 +334,7 @@ class SpatialService:
             select(Hazard, distance_col)
             .where(
                 Hazard.geom.isnot(None),
+                Hazard.status.in_(ROUTE_HAZARD_ACTIVE_STATUSES),
                 func.ST_DWithin(hazard_geog, point_geog, radius_meters),
             )
             .order_by(distance_col.asc())
@@ -528,6 +633,7 @@ class SpatialService:
         stmt = (
             select(Hazard)
             .where(
+                Hazard.status.in_(ROUTE_HAZARD_ACTIVE_STATUSES),
                 Hazard.latitude.between(min_lat, max_lat),
                 Hazard.longitude.between(min_lon, max_lon),
             )

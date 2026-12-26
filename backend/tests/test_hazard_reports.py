@@ -16,11 +16,15 @@ import io
 import os
 import pytest
 import tempfile
+from pathlib import Path
 from unittest.mock import AsyncMock, patch, MagicMock
 from uuid import uuid4, UUID
 from datetime import datetime, timezone
 
 from httpx import AsyncClient, ASGITransport
+
+from app.models.user import User
+from app.core.security import create_access_token, get_password_hash
 
 # We need to override the database dependency before importing the app
 # to ensure mocked sessions are used in all tests.
@@ -72,17 +76,20 @@ class MockHazard:
         self.source = kwargs.get("source", "citizen_report")
         self.status = kwargs.get("status", "reported")
         self.geom = kwargs.get("geom", None)
+        self.user_id = kwargs.get("user_id", None)
         self.created_at = kwargs.get("created_at", datetime.now(timezone.utc))
         self.updated_at = kwargs.get("updated_at", datetime.now(timezone.utc))
 
 
-# Store for mock hazards so list and get endpoints can return them
+# Store for mock hazards and users so list and get endpoints can return them
 _mock_hazard_store: list[MockHazard] = []
+_mock_user_store: dict[str, User] = {}
 
 
 def _reset_store():
-    """Clear the mock hazard store between tests."""
+    """Clear the mock hazard and user stores between tests."""
     _mock_hazard_store.clear()
+    _mock_user_store.clear()
 
 
 class MockScalarResult:
@@ -119,12 +126,17 @@ class MockAsyncSession:
     def add(self, obj):
         self._added.append(obj)
 
+    async def delete(self, obj):
+        global _mock_hazard_store
+        obj_id = getattr(obj, "id", None)
+        _mock_hazard_store = [h for h in _mock_hazard_store if h.id != obj_id]
+
     async def commit(self):
         # Simulate saving by copying to mock store
         for obj in self._added:
             if hasattr(obj, "title"):
                 mock = MockHazard(
-                    id=uuid4(),
+                    id=getattr(obj, "id", None) or uuid4(),
                     title=obj.title,
                     description=obj.description,
                     hazard_type=obj.hazard_type,
@@ -135,6 +147,7 @@ class MockAsyncSession:
                     source=obj.source,
                     status=obj.status,
                     geom=getattr(obj, "geom", None),
+                    user_id=getattr(obj, "user_id", None),
                 )
                 _mock_hazard_store.append(mock)
                 # Copy the id back to the ORM object for refresh simulation
@@ -155,8 +168,34 @@ class MockAsyncSession:
         self._added.clear()
 
     async def execute(self, query):
-        # Return all mock hazards for list queries, or filter for get-by-id
-        return MockResult(list(_mock_hazard_store))
+        query_str = str(query).lower()
+        if "from users" in query_str:
+            target_user = None
+            if hasattr(query, "_where_criteria"):
+                for criterion in query._where_criteria:
+                    crit_str = str(criterion).lower()
+                    if hasattr(criterion, "right") and hasattr(criterion.right, "value"):
+                        val = str(criterion.right.value)
+                        if "email" in crit_str:
+                            target_user = _mock_user_store.get(val.lower())
+                        elif "id" in crit_str:
+                            target_user = _mock_user_store.get(val)
+            return MockResult([target_user] if target_user else [])
+
+        items = list(_mock_hazard_store)
+        try:
+            if hasattr(query, "_where_criteria"):
+                for criterion in query._where_criteria:
+                    crit_str = str(criterion).lower()
+                    if hasattr(criterion, "right") and hasattr(criterion.right, "value"):
+                        val = str(criterion.right.value)
+                        if "user_id" in crit_str:
+                            items = [h for h in items if str(getattr(h, "user_id", None)) == val]
+                        elif "hazards.id" in crit_str or crit_str.startswith("id ="):
+                            items = [h for h in items if str(h.id) == val]
+        except Exception:
+            pass
+        return MockResult(items)
 
     async def close(self):
         pass
@@ -776,3 +815,166 @@ async def test_create_hazard_persists_valid_point_geometry():
         assert stored.geom.srid == 4326
         # Longitude is X (first), Latitude is Y (second)
         assert stored.geom.data == "POINT(77.5946 12.9716)"
+
+
+# ============================================================================
+# TEST: Role-Based Authorization & Data Access
+# ============================================================================
+
+def _create_test_auth_headers(role: str = "driver", user_id: UUID = None) -> tuple[dict, User]:
+    """Helper to create and register a mock user with JWT token headers."""
+    uid = user_id or uuid4()
+    user = User(
+        id=uid,
+        email=f"test.{role}.{uid.hex[:6]}@safety.gov.in",
+        hashed_password=get_password_hash("ValidPass123!"),
+        full_name=f"Test {role.title()}",
+        role=role,
+        is_active=True,
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )
+    _mock_user_store[str(uid)] = user
+    _mock_user_store[user.email.lower()] = user
+    token = create_access_token({"sub": str(uid), "email": user.email, "role": role})
+    return {"Authorization": f"Bearer {token}"}, user
+
+
+@pytest.mark.asyncio
+async def test_hazard_status_update_authorization():
+    """Verify PATCH /api/v1/hazards/{id}/status requires authority role (401 unauth, 403 driver, 200 authority)."""
+    transport = ASGITransport(app=app)
+    hazard_id = uuid4()
+    hazard = MockHazard(id=hazard_id, title="Pothole for Status Test", status="reported")
+    _mock_hazard_store.append(hazard)
+
+    driver_headers, _ = _create_test_auth_headers(role="driver")
+    authority_headers, _ = _create_test_auth_headers(role="authority")
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Unauthenticated -> 401
+        res_unauth = await client.patch(
+            f"/api/v1/hazards/{hazard_id}/status",
+            json={"status": "resolved"},
+        )
+        assert res_unauth.status_code == 401
+
+        # 2. Citizen Driver -> 403 Forbidden
+        res_driver = await client.patch(
+            f"/api/v1/hazards/{hazard_id}/status",
+            headers=driver_headers,
+            json={"status": "resolved"},
+        )
+        assert res_driver.status_code == 403
+
+        # 3. Road Authority -> 200 OK
+        res_auth = await client.patch(
+            f"/api/v1/hazards/{hazard_id}/status",
+            headers=authority_headers,
+            json={"status": "resolved"},
+        )
+        assert res_auth.status_code == 200
+        assert res_auth.json()["status"] == "resolved"
+
+
+@pytest.mark.asyncio
+async def test_hazard_status_update_invalid_status_rejected():
+    """Verify PATCH /api/v1/hazards/{id}/status rejects unsupported status values with HTTP 422."""
+    transport = ASGITransport(app=app)
+    hazard_id = uuid4()
+    hazard = MockHazard(id=hazard_id, title="Pothole Invalid Status Test", status="reported")
+    _mock_hazard_store.append(hazard)
+
+    authority_headers, _ = _create_test_auth_headers(role="authority")
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        res = await client.patch(
+            f"/api/v1/hazards/{hazard_id}/status",
+            headers=authority_headers,
+            json={"status": "closed_invalid_status"},
+        )
+        assert res.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_hazard_deletion_authorization():
+    """Verify DELETE /api/v1/hazards/{id} requires authority role (401 unauth, 403 driver, 200 authority)."""
+    transport = ASGITransport(app=app)
+    hazard_id = uuid4()
+    hazard = MockHazard(id=hazard_id, title="Hazard to be Deleted", status="reported")
+    _mock_hazard_store.append(hazard)
+
+    driver_headers, _ = _create_test_auth_headers(role="driver")
+    authority_headers, _ = _create_test_auth_headers(role="authority")
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Unauthenticated -> 401
+        res_unauth = await client.delete(f"/api/v1/hazards/{hazard_id}")
+        assert res_unauth.status_code == 401
+
+        # 2. Citizen Driver -> 403 Forbidden
+        res_driver = await client.delete(
+            f"/api/v1/hazards/{hazard_id}",
+            headers=driver_headers,
+        )
+        assert res_driver.status_code == 403
+
+        # 3. Road Authority -> 204 No Content
+        res_auth = await client.delete(
+            f"/api/v1/hazards/{hazard_id}",
+            headers=authority_headers,
+        )
+        assert res_auth.status_code == 204
+        assert len([h for h in _mock_hazard_store if h.id == hazard_id]) == 0
+
+
+@pytest.mark.asyncio
+async def test_hazard_my_reports_filter_scoping():
+    """Verify ?my_reports=true requires auth and scopes to the caller's submissions."""
+    transport = ASGITransport(app=app)
+    user_a_id = uuid4()
+    user_b_id = uuid4()
+    headers_a, _ = _create_test_auth_headers(role="driver", user_id=user_a_id)
+    headers_b, _ = _create_test_auth_headers(role="driver", user_id=user_b_id)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Unauthenticated with my_reports=true -> 401
+        res_unauth = await client.get("/api/v1/hazards?my_reports=true")
+        assert res_unauth.status_code == 401
+
+        # 2. Driver A posts a hazard report
+        res_post_a = await client.post(
+            "/api/v1/hazards",
+            headers=headers_a,
+            data={
+                "title": "Driver A Pothole",
+                "hazard_type": "pothole",
+                "severity": "medium",
+                "latitude": "12.9716",
+                "longitude": "77.5946",
+            },
+        )
+        assert res_post_a.status_code == 201
+        assert res_post_a.json()["user_id"] == str(user_a_id)
+
+        # 3. Driver B posts a hazard report
+        res_post_b = await client.post(
+            "/api/v1/hazards",
+            headers=headers_b,
+            data={
+                "title": "Driver B Debris",
+                "hazard_type": "debris",
+                "severity": "low",
+                "latitude": "12.9800",
+                "longitude": "77.6000",
+            },
+        )
+        assert res_post_b.status_code == 201
+        assert res_post_b.json()["user_id"] == str(user_b_id)
+
+        # 4. Driver A queries ?my_reports=true -> sees only Driver A's report
+        res_my_a = await client.get("/api/v1/hazards?my_reports=true", headers=headers_a)
+        assert res_my_a.status_code == 200
+        reports_a = res_my_a.json()
+        assert len(reports_a) == 1
+        assert reports_a[0]["title"] == "Driver A Pothole"

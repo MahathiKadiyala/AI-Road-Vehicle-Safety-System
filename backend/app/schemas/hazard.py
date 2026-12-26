@@ -44,6 +44,7 @@ class HazardRead(HazardBase):
     image_path: Optional[str] = None
     source: str
     status: str
+    user_id: Optional[UUID] = None
     created_at: datetime
     updated_at: datetime
 
@@ -54,6 +55,19 @@ class HazardRead(HazardBase):
         if not self.image_path:
             return None
         return f"/static/{self.image_path}"
+
+
+class HazardStatusUpdate(BaseModel):
+    """Schema for authority status update."""
+    status: str = Field(..., description="Target status: 'reported', 'verified', 'in_progress', 'resolved', or 'dismissed'")
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, v: str) -> str:
+        allowed = {"reported", "verified", "in_progress", "resolved", "dismissed"}
+        if v.lower() not in allowed:
+            raise ValueError(f"Status must be one of {allowed}")
+        return v.lower()
 
 
 class NearbyHazardSummary(BaseModel):

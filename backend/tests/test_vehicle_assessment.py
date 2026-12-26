@@ -14,7 +14,7 @@ Validates:
   11. Persistence and retrieval via API.
 """
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import uuid4, UUID
 import pytest
 from httpx import AsyncClient, ASGITransport
 
@@ -26,6 +26,8 @@ from app.core.vehicle_rules import (
     MANDATORY_DISCLAIMER_TEXT,
 )
 from app.core.database import get_db
+from app.models.user import User
+from app.core.security import create_access_token, get_password_hash
 
 
 # ── Step 1: Category-Specific Tyre & Boundary Value Tests ───────────────────
@@ -388,14 +390,31 @@ def test_standards_registry_content():
 # ── Step 7: API Endpoints Integration Tests (AsyncClient) ───────────────────
 
 _mock_vehicle_store = {}
+_mock_user_store = {}
+
+
+class MockVehicleScalars:
+    def __init__(self, records):
+        self._records = records
+
+    def all(self):
+        return self._records
 
 
 class MockVehicleResult:
-    def __init__(self, record):
+    def __init__(self, record=None, records=None, count=None):
         self._record = record
+        self._records = records or ([record] if record else [])
+        self._count = count if count is not None else (len(self._records) if self._records else 0)
 
     def scalar_one_or_none(self):
         return self._record
+
+    def scalar(self):
+        return self._count
+
+    def scalars(self):
+        return MockVehicleScalars(self._records)
 
 
 class MockVehicleSession:
@@ -421,20 +440,71 @@ class MockVehicleSession:
         self._added.clear()
 
     async def execute(self, statement):
+        query_str = str(statement).lower()
+        if "from users" in query_str:
+            target_user = None
+            if hasattr(statement, "_where_criteria"):
+                for criterion in statement._where_criteria:
+                    crit_str = str(criterion).lower()
+                    if hasattr(criterion, "right") and hasattr(criterion.right, "value"):
+                        val = str(criterion.right.value)
+                        if "email" in crit_str:
+                            target_user = _mock_user_store.get(val.lower())
+                        elif "id" in crit_str:
+                            target_user = _mock_user_store.get(val)
+            return MockVehicleResult(record=target_user)
+
         target_id = None
+        target_tier = None
+        target_make = None
+        target_user_id = None
+        filter_guest = False
+        is_count = "count(" in query_str
+
         try:
             if hasattr(statement, "_where_criteria"):
                 for criterion in statement._where_criteria:
-                    if hasattr(criterion, "right") and hasattr(criterion.right, "value"):
-                        target_id = str(criterion.right.value)
-                        break
+                    crit_str = str(criterion).lower()
+                    if "user_id is null" in crit_str:
+                        filter_guest = True
+                    elif hasattr(criterion, "right") and hasattr(criterion.right, "value"):
+                        val = str(criterion.right.value)
+                        if "user_id" in crit_str:
+                            target_user_id = val
+                        elif "vehicle_assessments.id" in crit_str or crit_str.startswith("id ="):
+                            target_id = val
+                        elif "tier" in crit_str:
+                            target_tier = val
+                        elif "make" in crit_str:
+                            target_make = val
         except Exception:
             pass
 
         if target_id:
             record = _mock_vehicle_store.get(str(target_id))
-            return MockVehicleResult(record)
-        return MockVehicleResult(None)
+            return MockVehicleResult(record=record)
+
+        matching = list(_mock_vehicle_store.values())
+        if filter_guest:
+            matching = [m for m in matching if getattr(m, "user_id", None) is None]
+        if target_user_id:
+            matching = [m for m in matching if str(getattr(m, "user_id", None)) == str(target_user_id)]
+        if target_tier:
+            matching = [m for m in matching if m.risk_tier == target_tier]
+        if target_make:
+            clean_make = target_make.replace("%", "").lower()
+            matching = [m for m in matching if clean_make in m.make.lower()]
+
+        matching.sort(key=lambda x: getattr(x, "created_at", datetime.min), reverse=True)
+
+        if is_count:
+            return MockVehicleResult(count=len(matching))
+
+        offset = statement._offset if hasattr(statement, "_offset") and statement._offset is not None else 0
+        limit = statement._limit if hasattr(statement, "_limit") and statement._limit is not None else len(matching)
+        sliced = matching[offset:offset + limit]
+
+        return MockVehicleResult(records=sliced, count=len(matching))
 
 
 async def _mock_vehicle_get_db():
@@ -447,6 +517,7 @@ def _override_vehicle_db():
     yield
     app.dependency_overrides.pop(get_db, None)
     _mock_vehicle_store.clear()
+    _mock_user_store.clear()
 
 
 @pytest.mark.asyncio
@@ -896,3 +967,263 @@ async def test_post_assessment_with_nullable_missing_measurements():
         get_data = get_res.json()
         assert get_data["brake_pad_thickness_mm"] is None
         assert get_data["tyre_tread_depth_mm"] is None
+
+
+@pytest.mark.asyncio
+async def test_list_vehicle_assessments_pagination_and_filtering():
+    """Verify GET /api/v1/vehicles supports pagination, risk tier filtering, and make filtering."""
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # Create test assessments
+        res1 = await client.post(
+            "/api/v1/vehicles/assess",
+            json={
+                "make": "Honda",
+                "model": "City",
+                "year": 2021,
+                "odometer_km": 30000.0,
+                "vehicle_category": "M1_passenger_car",
+                "tyre_tread_depth_mm": 4.5,
+                "brake_pad_thickness_mm": 6.0,
+                "disclaimer_acknowledged": True,
+            },
+        )
+        assert res1.status_code == 201
+
+        res2 = await client.post(
+            "/api/v1/vehicles/assess",
+            json={
+                "make": "Hyundai",
+                "model": "i20",
+                "year": 2017,
+                "odometer_km": 80000.0,
+                "vehicle_category": "M1_passenger_car",
+                "tyre_tread_depth_mm": 1.2,  # Statutory violation -> Critical
+                "brake_pad_thickness_mm": 1.5,
+                "disclaimer_acknowledged": True,
+            },
+        )
+        assert res2.status_code == 201
+
+        # 1. Test basic paginated list
+        list_res = await client.get("/api/v1/vehicles?skip=0&limit=10")
+        assert list_res.status_code == 200
+        list_data = list_res.json()
+        assert "total" in list_data
+        assert "items" in list_data
+        assert list_data["total"] >= 2
+        assert len(list_data["items"]) >= 2
+        assert list_data["skip"] == 0
+        assert list_data["limit"] == 10
+
+        # Verify items have required history fields
+        item = list_data["items"][0]
+        assert "id" in item
+        assert "make" in item
+        assert "model" in item
+        assert "preliminary_score" in item
+        assert "risk_tier" in item
+        assert "created_at" in item
+
+        # 2. Test filtering by make
+        filter_make = await client.get("/api/v1/vehicles?make=Honda")
+        assert filter_make.status_code == 200
+        make_data = filter_make.json()
+        assert make_data["total"] >= 1
+        assert all("Honda" in it["make"] for it in make_data["items"])
+
+        # 3. Test filtering by risk tier
+        filter_risk = await client.get("/api/v1/vehicles?risk_tier=Critical")
+        assert filter_risk.status_code == 200
+        risk_data = filter_risk.json()
+        assert risk_data["total"] >= 1
+        assert all(it["risk_tier"] == "Critical" for it in risk_data["items"])
+
+        # 4. Test validation limits
+        bad_limit = await client.get("/api/v1/vehicles?limit=0")
+        assert bad_limit.status_code == 422
+
+        bad_limit_high = await client.get("/api/v1/vehicles?limit=101")
+        assert bad_limit_high.status_code == 422
+
+        bad_skip = await client.get("/api/v1/vehicles?skip=-1")
+        assert bad_skip.status_code == 422
+
+
+# ── Step 12: User-Specific Ownership & Access Control Verification ─────────
+
+def _create_test_vehicle_user(role: str = "driver", user_id: UUID = None) -> tuple[dict, User]:
+    """Helper to register and generate access token for vehicle tests."""
+    uid = user_id or uuid4()
+    user = User(
+        id=uid,
+        email=f"vehicle.{role}.{uid.hex[:6]}@example.com",
+        hashed_password=get_password_hash("ValidPass123!"),
+        full_name=f"Vehicle {role.title()}",
+        role=role,
+        is_active=True,
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )
+    _mock_user_store[str(uid)] = user
+    _mock_user_store[user.email.lower()] = user
+    token = create_access_token({"sub": str(uid), "email": user.email, "role": role})
+    return {"Authorization": f"Bearer {token}"}, user
+
+
+@pytest.mark.asyncio
+async def test_user_specific_vehicle_assessment_scoping():
+    """Verify assessments are scoped by user_id for ordinary users, while authorities have full oversight."""
+    transport = ASGITransport(app=app)
+    user_a_id = uuid4()
+    user_b_id = uuid4()
+    headers_a, _ = _create_test_vehicle_user(role="driver", user_id=user_a_id)
+    headers_b, _ = _create_test_vehicle_user(role="driver", user_id=user_b_id)
+    headers_auth, _ = _create_test_vehicle_user(role="authority")
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Driver A creates assessment
+        res_a = await client.post(
+            "/api/v1/vehicles/assess",
+            headers=headers_a,
+            json={
+                "make": "Honda",
+                "model": "Civic",
+                "year": 2022,
+                "odometer_km": 25000.0,
+                "vehicle_category": "M1_passenger_car",
+                "brake_pad_thickness_mm": 7.0,
+                "tyre_tread_depth_mm": 4.0,
+                "disclaimer_acknowledged": True,
+            },
+        )
+        assert res_a.status_code == 201
+
+        # 2. Driver B creates assessment
+        res_b = await client.post(
+            "/api/v1/vehicles/assess",
+            headers=headers_b,
+            json={
+                "make": "Ford",
+                "model": "Figo",
+                "year": 2019,
+                "odometer_km": 60000.0,
+                "vehicle_category": "M1_passenger_car",
+                "brake_pad_thickness_mm": 5.0,
+                "tyre_tread_depth_mm": 3.0,
+                "disclaimer_acknowledged": True,
+            },
+        )
+        assert res_b.status_code == 201
+
+        # 3. Driver A lists assessments -> gets ONLY Honda Civic (total=1)
+        res_list_a = await client.get("/api/v1/vehicles", headers=headers_a)
+        assert res_list_a.status_code == 200
+        data_a = res_list_a.json()
+        assert data_a["total"] == 1
+        assert len(data_a["items"]) == 1
+        assert data_a["items"][0]["make"] == "Honda"
+
+        # 4. Driver B lists assessments -> gets ONLY Ford Figo (total=1)
+        res_list_b = await client.get("/api/v1/vehicles", headers=headers_b)
+        assert res_list_b.status_code == 200
+        data_b = res_list_b.json()
+        assert data_b["total"] == 1
+        assert len(data_b["items"]) == 1
+        assert data_b["items"][0]["make"] == "Ford"
+
+        # 5. Authority lists assessments -> gets BOTH records (total=2)
+        res_list_auth = await client.get("/api/v1/vehicles", headers=headers_auth)
+        assert res_list_auth.status_code == 200
+        data_auth = res_list_auth.json()
+        assert data_auth["total"] == 2
+        assert len(data_auth["items"]) == 2
+
+        # 6. Unauthenticated caller lists assessments -> gets 0 (no guest assessments created yet)
+        res_list_anon = await client.get("/api/v1/vehicles")
+        assert res_list_anon.status_code == 200
+        data_anon = res_list_anon.json()
+        assert data_anon["total"] == 0
+        assert len(data_anon["items"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_vehicle_assessment_detail_authorization():
+    """Verify GET /api/v1/vehicles/{id} enforces ownership (401 unauth, 403 other user, 200 owner/authority)."""
+    transport = ASGITransport(app=app)
+    user_a_id = uuid4()
+    headers_a, _ = _create_test_vehicle_user(role="driver", user_id=user_a_id)
+    headers_b, _ = _create_test_vehicle_user(role="buyer")
+    headers_auth, _ = _create_test_vehicle_user(role="authority")
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # Create private assessment owned by User A
+        res_create = await client.post(
+            "/api/v1/vehicles/assess",
+            headers=headers_a,
+            json={
+                "make": "Toyota",
+                "model": "Innova",
+                "year": 2021,
+                "odometer_km": 50000.0,
+                "vehicle_category": "M1_passenger_car",
+                "brake_pad_thickness_mm": 6.0,
+                "tyre_tread_depth_mm": 3.5,
+                "disclaimer_acknowledged": True,
+            },
+        )
+        assert res_create.status_code == 201
+        assessment_id = res_create.json()["id"]
+
+        # 1. Unauthenticated -> 401
+        res_unauth = await client.get(f"/api/v1/vehicles/{assessment_id}")
+        assert res_unauth.status_code == 401
+
+        # 2. Other citizen user (Buyer B) -> 403 Forbidden
+        res_other = await client.get(f"/api/v1/vehicles/{assessment_id}", headers=headers_b)
+        assert res_other.status_code == 403
+
+        # 3. Owner (Driver A) -> 200 OK
+        res_owner = await client.get(f"/api/v1/vehicles/{assessment_id}", headers=headers_a)
+        assert res_owner.status_code == 200
+        assert res_owner.json()["id"] == assessment_id
+        assert res_owner.json()["make"] == "Toyota"
+
+        # 4. Road Authority -> 200 OK
+        res_auth = await client.get(f"/api/v1/vehicles/{assessment_id}", headers=headers_auth)
+        assert res_auth.status_code == 200
+        assert res_auth.json()["id"] == assessment_id
+
+
+@pytest.mark.asyncio
+async def test_guest_vehicle_assessment_remains_public():
+    """Verify unauthenticated/guest assessments remain publicly retrievable without auth."""
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Unauthenticated creation
+        res_create = await client.post(
+            "/api/v1/vehicles/assess",
+            json={
+                "make": "Tata",
+                "model": "Nexon",
+                "year": 2023,
+                "odometer_km": 15000.0,
+                "vehicle_category": "M1_passenger_car",
+                "brake_pad_thickness_mm": 8.0,
+                "tyre_tread_depth_mm": 5.0,
+                "disclaimer_acknowledged": True,
+            },
+        )
+        assert res_create.status_code == 201
+        guest_id = res_create.json()["id"]
+
+        # 2. Unauthenticated detail retrieval -> 200 OK
+        res_get = await client.get(f"/api/v1/vehicles/{guest_id}")
+        assert res_get.status_code == 200
+        assert res_get.json()["id"] == guest_id
+
+        # 3. Unauthenticated list retrieval -> contains guest record
+        res_list = await client.get("/api/v1/vehicles")
+        assert res_list.status_code == 200
+        assert res_list.json()["total"] == 1
+        assert res_list.json()["items"][0]["id"] == guest_id

@@ -28,6 +28,7 @@ class Hazard(Base):
     image_path = Column(String(255), nullable=True)
     source = Column(String(50), nullable=False, default="citizen_report")
     status = Column(String(30), nullable=False, default="reported")
+    user_id = Column(UUID(as_uuid=True), nullable=True)
     
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
@@ -36,6 +37,7 @@ class Hazard(Base):
         Index("idx_hazards_lat_lon", "latitude", "longitude"),
         Index("idx_hazards_status", "status"),
         Index("idx_hazards_severity", "severity"),
+        Index("idx_hazards_user_id", "user_id"),
     )
 
     def __repr__(self) -> str:

@@ -30,12 +30,14 @@ class VehicleAssessment(Base):
     assessment_details = Column(JSON, nullable=True, default=dict)
     legal_disclaimer_version = Column(String(50), nullable=False, default="CMVR-AIS-Advisory-v2.0")
     disclaimer_acknowledged = Column(Boolean, nullable=False, default=True)
+    user_id = Column(UUID(as_uuid=True), nullable=True)
 
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
     __table_args__ = (
         Index("idx_vehicle_risk_tier", "risk_tier"),
         Index("idx_vehicle_score", "preliminary_score"),
+        Index("idx_vehicle_user_id", "user_id"),
     )
 
     def __repr__(self) -> str:

@@ -7,6 +7,7 @@ import logging
 from typing import Optional
 from uuid import UUID
 
+from http import HTTPStatus
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
@@ -14,8 +15,10 @@ from sqlalchemy import select, func
 from app.core.database import get_db
 from app.core.storage import validate_and_save_image, get_image_url, delete_image_file
 from app.core.spatial import create_point_geometry, spatial_service, SpatialServiceUnavailableError
+from app.core.auth_deps import get_current_user_optional, require_roles
 from app.models.hazard import Hazard
-from app.schemas.hazard import HazardRead, HazardDensityResponse
+from app.models.user import User
+from app.schemas.hazard import HazardRead, HazardDensityResponse, HazardStatusUpdate
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +44,7 @@ async def create_hazard_report(
     severity: str = Form(default="medium", description="low, medium, high, critical"),
     description: Optional[str] = Form(default=None, description="Detailed hazard context"),
     image: Optional[UploadFile] = File(default=None, description="Optional photo evidence (JPEG/PNG/WebP, max 10 MB)"),
+    current_user: Optional[User] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new citizen-reported road hazard.
@@ -74,7 +78,7 @@ async def create_hazard_report(
 
     if errors:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail=errors,
         )
 
@@ -108,6 +112,7 @@ async def create_hazard_report(
             image_path=image_path,
             source="citizen_report",
             status="reported",
+            user_id=current_user.id if current_user else None,
         )
         db.add(new_hazard)
         await db.commit()
@@ -136,16 +141,27 @@ async def list_hazard_reports(
     hazard_type: Optional[str] = Query(default=None, description="Filter by hazard type"),
     severity: Optional[str] = Query(default=None, description="Filter by severity level"),
     status_filter: Optional[str] = Query(default=None, alias="status", description="Filter by report status"),
+    my_reports: bool = Query(default=False, description="Filter reports submitted by the current user"),
     skip: int = Query(default=0, ge=0, description="Number of records to skip"),
     limit: int = Query(default=50, ge=1, le=200, description="Maximum records to return"),
+    current_user: Optional[User] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ):
-    """Retrieve hazard reports with optional filtering by type, severity, and status.
+    """Retrieve hazard reports with optional filtering by type, severity, status, and ownership.
 
     Reports are ordered by creation date (newest first).
     """
     try:
         query = select(Hazard)
+
+        if my_reports:
+            if not current_user:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Authentication required to view your submitted hazard reports.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            query = query.where(Hazard.user_id == current_user.id)
 
         # Apply optional filters
         if hazard_type:
@@ -227,7 +243,7 @@ async def get_hazard_density(
         )
     except ValueError as val_err:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail=str(val_err),
         )
     except HTTPException:
@@ -269,4 +285,84 @@ async def get_hazard_report(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Failed to retrieve hazard report. Database may be unavailable.",
+        )
+
+
+@router.patch(
+    "/{hazard_id}/status",
+    response_model=HazardRead,
+    summary="Update hazard verification or resolution status (Authority only)",
+)
+async def update_hazard_status(
+    hazard_id: UUID,
+    payload: HazardStatusUpdate,
+    current_user: User = Depends(require_roles("authority")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Update hazard workflow status ('verified', 'in_progress', 'resolved', 'dismissed').
+
+    Security Rule: Restricted strictly to Road Authority accounts.
+    """
+    try:
+        result = await db.execute(select(Hazard).where(Hazard.id == hazard_id))
+        hazard = result.scalar_one_or_none()
+        if not hazard:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Hazard report with id '{hazard_id}' not found.",
+            )
+
+        hazard.status = payload.status
+        await db.commit()
+        await db.refresh(hazard)
+        logger.info(
+            f"Hazard {hazard_id} status updated to '{payload.status}' by authority '{current_user.email}'"
+        )
+        return hazard
+    except HTTPException:
+        raise
+    except Exception as exc:
+        await db.rollback()
+        logger.error(f"Database error updating hazard status {hazard_id}: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to update hazard status. Database may be unavailable.",
+        )
+
+
+@router.delete(
+    "/{hazard_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a hazard report (Authority only)",
+)
+async def delete_hazard_report(
+    hazard_id: UUID,
+    current_user: User = Depends(require_roles("authority")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Permanently delete a hazard report and associated photo. Restricted to Road Authorities."""
+    try:
+        result = await db.execute(select(Hazard).where(Hazard.id == hazard_id))
+        hazard = result.scalar_one_or_none()
+        if not hazard:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Hazard report with id '{hazard_id}' not found.",
+            )
+
+        if hazard.image_path:
+            delete_image_file(hazard.image_path)
+
+        await db.delete(hazard)
+        await db.commit()
+        logger.info(f"Hazard {hazard_id} deleted by authority '{current_user.email}'")
+        return None
+    except HTTPException:
+        raise
+    except Exception as exc:
+        await db.rollback()
+        logger.error(f"Database error deleting hazard {hazard_id}: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to delete hazard report. Database may be unavailable.",
         )

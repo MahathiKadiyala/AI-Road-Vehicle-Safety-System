@@ -207,6 +207,230 @@ async def test_predict_risk_returns_503_when_model_untrained():
 
 
 # ==============================================================================
+# 5.1. Milestone 4.6 Regression Tests: UUID & Spatial Density Serialization
+# ==============================================================================
+
+@pytest.mark.asyncio
+async def test_predict_risk_uuid_serialization_with_single_nearby_hazard(monkeypatch):
+    """Regression test for Milestone 4.6: Verify endpoint returns HTTP 503 (not 500)
+    when spatial query returns nearby hazards containing Python UUID objects."""
+    import uuid
+    from datetime import datetime, timezone
+    from app.schemas.hazard import HazardDensityResponse, NearbyHazardSummary
+    from app.core.spatial import spatial_service
+
+    test_uuid = uuid.uuid4()
+    mock_item = NearbyHazardSummary(
+        id=test_uuid,
+        title="Pothole on Main Road",
+        hazard_type="pothole",
+        severity="high",
+        latitude=12.9716,
+        longitude=77.5946,
+        distance_meters=25.0,
+        created_at=datetime.now(timezone.utc),
+    )
+    mock_density = HazardDensityResponse(
+        center_latitude=12.9716,
+        center_longitude=77.5946,
+        radius_meters=1000.0,
+        area_sqkm=3.1416,
+        total_hazards=1,
+        density_per_sqkm=0.32,
+        by_type={"pothole": 1},
+        by_severity={"high": 1},
+        critical_and_high_count=1,
+        spatial_engine="postgis",
+        hazards_with_missing_geometry_count=0,
+        advisory_notes=[],
+        nearby_hazards=[mock_item],
+    )
+
+    async def mock_query(*args, **kwargs):
+        return mock_density
+
+    monkeypatch.setattr(spatial_service, "query_hazard_density", mock_query)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        payload = {
+            "latitude": 12.9716,
+            "longitude": 77.5946,
+            "road_classification": "urban_arterial",
+            "speed_limit_kmh": 50.0,
+            "surface_condition": "dry",
+            "lighting_condition": "daylight",
+            "weather_condition": "clear",
+            "search_radius_meters": 1000.0,
+        }
+        resp = await client.post("/api/v1/risk/predict", json=payload)
+        # Crucial: Must return 503 (MODEL_UNAVAILABLE), NOT 500 (TypeError on UUID)
+        assert resp.status_code == 503
+        data = resp.json()
+        detail = data.get("detail", {})
+        assert detail.get("error") == "MODEL_UNAVAILABLE"
+        density = detail.get("spatial_hazard_density", {})
+        assert density.get("total_hazards") == 1
+        nearby = density.get("nearby_hazards", [])
+        assert len(nearby) == 1
+        # UUID must be cleanly serialized to string
+        assert nearby[0]["id"] == str(test_uuid)
+        assert isinstance(nearby[0]["id"], str)
+
+
+@pytest.mark.asyncio
+async def test_predict_risk_uuid_serialization_with_multiple_nearby_hazards(monkeypatch):
+    """Verify endpoint handles multiple nearby hazards with UUIDs and datetimes cleanly."""
+    import uuid
+    from datetime import datetime, timezone
+    from app.schemas.hazard import HazardDensityResponse, NearbyHazardSummary
+    from app.core.spatial import spatial_service
+
+    test_uuids = [uuid.uuid4() for _ in range(3)]
+    mock_items = [
+        NearbyHazardSummary(
+            id=uid,
+            title=f"Hazard #{i+1}",
+            hazard_type="crack" if i % 2 == 0 else "pothole",
+            severity="medium",
+            latitude=12.9716 + (i * 0.001),
+            longitude=77.5946 + (i * 0.001),
+            distance_meters=float(i * 100),
+            created_at=datetime.now(timezone.utc),
+        )
+        for i, uid in enumerate(test_uuids)
+    ]
+    mock_density = HazardDensityResponse(
+        center_latitude=12.9716,
+        center_longitude=77.5946,
+        radius_meters=1000.0,
+        area_sqkm=3.1416,
+        total_hazards=3,
+        density_per_sqkm=0.95,
+        by_type={"crack": 2, "pothole": 1},
+        by_severity={"medium": 3},
+        critical_and_high_count=0,
+        spatial_engine="postgis",
+        hazards_with_missing_geometry_count=0,
+        advisory_notes=[],
+        nearby_hazards=mock_items,
+    )
+
+    async def mock_query(*args, **kwargs):
+        return mock_density
+
+    monkeypatch.setattr(spatial_service, "query_hazard_density", mock_query)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        payload = {
+            "latitude": 12.9716,
+            "longitude": 77.5946,
+            "road_classification": "state_highway",
+            "speed_limit_kmh": 60.0,
+        }
+        resp = await client.post("/api/v1/risk/predict", json=payload)
+        assert resp.status_code == 503
+        data = resp.json()
+        detail = data.get("detail", {})
+        density = detail.get("spatial_hazard_density", {})
+        assert density.get("total_hazards") == 3
+        nearby = density.get("nearby_hazards", [])
+        assert len(nearby) == 3
+        for i, uid in enumerate(test_uuids):
+            assert nearby[i]["id"] == str(uid)
+
+
+@pytest.mark.asyncio
+async def test_predict_risk_with_zero_nearby_hazards(monkeypatch):
+    """Verify endpoint handles empty nearby hazard list cleanly."""
+    from app.schemas.hazard import HazardDensityResponse
+    from app.core.spatial import spatial_service
+
+    mock_density = HazardDensityResponse(
+        center_latitude=12.9716,
+        center_longitude=77.5946,
+        radius_meters=1000.0,
+        area_sqkm=3.1416,
+        total_hazards=0,
+        density_per_sqkm=0.0,
+        by_type={},
+        by_severity={},
+        critical_and_high_count=0,
+        spatial_engine="postgis",
+        hazards_with_missing_geometry_count=0,
+        advisory_notes=[],
+        nearby_hazards=[],
+    )
+
+    async def mock_query(*args, **kwargs):
+        return mock_density
+
+    monkeypatch.setattr(spatial_service, "query_hazard_density", mock_query)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        payload = {
+            "latitude": 12.9716,
+            "longitude": 77.5946,
+        }
+        resp = await client.post("/api/v1/risk/predict", json=payload)
+        assert resp.status_code == 503
+        data = resp.json()
+        detail = data.get("detail", {})
+        density = detail.get("spatial_hazard_density", {})
+        assert density.get("total_hazards") == 0
+        assert density.get("nearby_hazards") == []
+
+
+@pytest.mark.asyncio
+async def test_predict_risk_spatial_failure_graceful_fallback(monkeypatch):
+    """Verify that if the spatial service throws an unexpected error, risk prediction degrades gracefully without 500."""
+    from app.core.spatial import spatial_service
+
+    async def mock_query_failing(*args, **kwargs):
+        raise RuntimeError("Simulated PostGIS connection loss")
+
+    monkeypatch.setattr(spatial_service, "query_hazard_density", mock_query_failing)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        payload = {
+            "latitude": 12.9716,
+            "longitude": 77.5946,
+        }
+        resp = await client.post("/api/v1/risk/predict", json=payload)
+        assert resp.status_code == 503
+        data = resp.json()
+        detail = data.get("detail", {})
+        density = detail.get("spatial_hazard_density", {})
+        assert density.get("total_hazards") == 0
+        assert "Spatial query unavailable" in density.get("note", "")
+
+
+@pytest.mark.asyncio
+async def test_predict_risk_out_of_bounds_validation():
+    """Verify comprehensive bounds checks for coordinates and search radius."""
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # Latitude < -90
+        resp1 = await client.post("/api/v1/risk/predict", json={"latitude": -95.0, "longitude": 77.0})
+        assert resp1.status_code == 422
+
+        # Longitude > 180
+        resp2 = await client.post("/api/v1/risk/predict", json={"latitude": 12.0, "longitude": 185.0})
+        assert resp2.status_code == 422
+
+        # Search radius < 50m
+        resp3 = await client.post("/api/v1/risk/predict", json={"latitude": 12.0, "longitude": 77.0, "search_radius_meters": 10.0})
+        assert resp3.status_code == 422
+
+        # Search radius > 10000m
+        resp4 = await client.post("/api/v1/risk/predict", json={"latitude": 12.0, "longitude": 77.0, "search_radius_meters": 50000.0})
+        assert resp4.status_code == 422
+
+
+# ==============================================================================
 # 6. Phase 7: Evaluation Metrics & Calibration Unit Tests
 # ==============================================================================
 

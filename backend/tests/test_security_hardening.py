@@ -213,6 +213,10 @@ async def test_risk_prediction_endpoint_unavailable_honesty():
     }
 
     mock_db = AsyncMock()
+    result = MagicMock()
+    result.scalar.return_value = 0
+    result.all.return_value = []
+    mock_db.execute.return_value = result
     app.dependency_overrides[get_db] = lambda: mock_db
 
     try:

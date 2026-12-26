@@ -1,16 +1,21 @@
 """Application configuration using Pydantic Settings."""
-from typing import List
-from pydantic import Field
+import secrets
+from pathlib import Path
+from typing import List, Literal
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
 
 
 class Settings(BaseSettings):
     """Application settings with environment variable overrides."""
     
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(_BACKEND_DIR / ".env", ".env"),
         env_file_encoding="utf-8",
         case_sensitive=False,
+        hide_input_in_errors=True,
         extra="ignore"
     )
 
@@ -36,7 +41,7 @@ class Settings(BaseSettings):
     MAX_UPLOAD_SIZE_MB: int = 10
 
     # Security
-    SECRET_KEY: str = "temporary_development_secret_key_change_in_production"
+    SECRET_KEY: str = Field(default="", repr=False, exclude=True)
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
 
@@ -44,6 +49,26 @@ class Settings(BaseSettings):
     ROAD_DAMAGE_MODEL_PATH: str = "app/ml/artifacts/road_damage_yolo.pt"
     ML_DEVICE: str = "cpu"
     DAMAGE_CONFIDENCE_THRESHOLD: float = 0.25
+
+    # Route analysis (mock is opt-in; OSRM remains a future local adapter)
+    ROUTING_PROVIDER: Literal["disabled", "mock", "osrm"] = "disabled"
+    OSRM_BASE_URL: str = "http://127.0.0.1:5000"
+    ROUTING_HTTP_TIMEOUT_SECONDS: float = Field(default=3.0, gt=0.0, le=60.0)
+    ROUTE_CORRIDOR_WIDTH_METERS: float = Field(default=30.0, ge=1.0, le=1000.0)
+    ROUTE_HAZARD_RESULT_LIMIT: int = Field(default=100, ge=1, le=500)
+
+    @model_validator(mode="after")
+    def validate_security(self):
+        local = self.ENVIRONMENT.strip().lower() in {"development", "test", "testing", "local"}
+        key = self.SECRET_KEY.strip()
+        if not local:
+            if len(key) < 64:
+                raise ValueError("Set SECRET_KEY to at least 64 random characters outside development")
+            self.DEBUG = False
+        elif not key or key == "temporary_development_secret_key_change_in_production":
+            key = secrets.token_urlsafe(48)
+        self.SECRET_KEY = key
+        return self
 
     @property
     def cors_origins_list(self) -> List[str]:

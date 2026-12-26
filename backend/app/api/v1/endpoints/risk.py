@@ -60,7 +60,7 @@ async def predict_accident_risk(
             longitude=request.longitude,
             radius_meters=request.search_radius_meters,
         )
-        density_summary = density_data.model_dump()
+        density_summary = density_data.model_dump(mode="json")
     except Exception as exc:
         logger.warning(f"Could not fetch spatial hazard density: {exc}")
         density_summary = {

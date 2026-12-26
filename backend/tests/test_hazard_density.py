@@ -464,3 +464,21 @@ async def test_spatial_service_forced_haversine_engine():
     assert res.spatial_engine == "haversine_fallback"
     assert res.total_hazards == 1
     assert res.by_type["crack"] == 1
+
+@pytest.mark.parametrize("engine", ["postgis", "haversine"])
+@pytest.mark.asyncio
+async def test_density_filters_inactive_reports_before_counting(engine):
+    queries = []
+
+    class RecordingSession:
+        async def execute(self, query):
+            queries.append(str(query.compile(compile_kwargs={"literal_binds": True})))
+            return MockScalarResult([0] if "count" in queries[-1].lower() else [])
+
+    await spatial_service.query_hazard_density(
+        db=RecordingSession(), latitude=12.97, longitude=77.59,
+        radius_meters=500, force_engine=engine,
+    )
+    assert queries
+    for sql in queries:
+        assert "hazards.status IN ('reported', 'verified', 'in_progress')" in sql

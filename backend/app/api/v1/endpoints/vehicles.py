@@ -4,14 +4,15 @@ Provides rule-based, explainable vehicle evaluations against Indian technical
 and statutory standards (CMVR 1989 & AIS).
 """
 import logging
-from typing import Optional
+from typing import Optional, List
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 from app.core.database import get_db
+from app.core.auth_deps import get_current_user_optional
 from app.core.vehicle_rules import (
     evaluate_vehicle_safety,
     STANDARDS_REGISTRY,
@@ -19,9 +20,11 @@ from app.core.vehicle_rules import (
     LEGAL_DISCLAIMER_VERSION,
 )
 from app.models.vehicle import VehicleAssessment
+from app.models.user import User
 from app.schemas.vehicle import (
     VehicleAssessmentCreate,
     VehicleAssessmentRead,
+    VehicleAssessmentListResponse,
     VehicleStandardsResponse,
     ParameterAuditItem,
 )
@@ -29,6 +32,108 @@ from app.schemas.vehicle import (
 logger = logging.getLogger("roadsafety.api.vehicles")
 
 router = APIRouter(prefix="/vehicles", tags=["Vehicle Safety Assessment"])
+
+
+def _format_assessment_read(record: VehicleAssessment) -> VehicleAssessmentRead:
+    """Format an ORM VehicleAssessment model into a structured VehicleAssessmentRead schema."""
+    details = record.assessment_details or {}
+    raw_breakdown = details.get("parameter_breakdown", [])
+
+    return VehicleAssessmentRead(
+        id=record.id,
+        make=record.make,
+        model=record.model,
+        year=record.year,
+        odometer_km=record.odometer_km,
+        vehicle_category=details.get("vehicle_category", "unknown"),
+        brake_pad_thickness_mm=record.brake_pad_thickness_mm,
+        tyre_tread_depth_mm=record.tyre_tread_depth_mm,
+        service_records_count=record.service_records_count,
+        past_accidents_count=record.past_accidents_count,
+        puc_valid=details.get("puc_valid"),
+        insurance_valid=details.get("insurance_valid"),
+        fitness_certificate_valid=details.get("fitness_certificate_valid"),
+        disclaimer_acknowledged=record.disclaimer_acknowledged,
+        preliminary_score=record.preliminary_score,
+        risk_tier=record.risk_tier,
+        critical_warnings=record.critical_warnings or [],
+        statutory_violations=details.get("statutory_violations", []),
+        advisory_warnings=details.get("advisory_warnings", []),
+        parameter_breakdown=[ParameterAuditItem(**item) for item in raw_breakdown],
+        missing_unverified_attributes=details.get("missing_unverified_attributes", []),
+        data_completeness=details.get("data_completeness", "Standard"),
+        document_verification_source=details.get("document_verification_source", "self_reported_unverified"),
+        disclaimer_text=MANDATORY_DISCLAIMER_TEXT,
+        legal_disclaimer_version=record.legal_disclaimer_version,
+        user_id=record.user_id,
+        created_at=record.created_at,
+    )
+
+
+@router.get(
+    "",
+    response_model=VehicleAssessmentListResponse,
+    summary="List paginated historical vehicle safety assessments",
+)
+async def list_vehicle_assessments(
+    skip: int = Query(0, ge=0, description="Offset for pagination"),
+    limit: int = Query(20, ge=1, le=100, description="Maximum number of items to return"),
+    risk_tier: Optional[str] = Query(None, description="Filter by risk tier: 'Low', 'Moderate', 'High', 'Critical'"),
+    make: Optional[str] = Query(None, max_length=80, description="Filter by vehicle make (case-insensitive substring)"),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+    db: AsyncSession = Depends(get_db),
+):
+    """Retrieve historical vehicle assessments with pagination, filtering, and user ownership scoping.
+
+    Security Rule:
+    - Ordinary users (driver, buyer) access only their own saved assessments.
+    - Road Authorities have oversight access to all saved assessments.
+    - Unauthenticated callers access only public/anonymous assessments.
+    """
+    try:
+        stmt = select(VehicleAssessment)
+        count_stmt = select(func.count()).select_from(VehicleAssessment)
+
+        # User-specific scoping
+        if current_user:
+            if current_user.role != "authority":
+                stmt = stmt.where(VehicleAssessment.user_id == current_user.id)
+                count_stmt = count_stmt.where(VehicleAssessment.user_id == current_user.id)
+        else:
+            # Anonymous caller sees only unauthenticated/guest records
+            stmt = stmt.where(VehicleAssessment.user_id.is_(None))
+            count_stmt = count_stmt.where(VehicleAssessment.user_id.is_(None))
+
+        if risk_tier:
+            stmt = stmt.where(VehicleAssessment.risk_tier == risk_tier)
+            count_stmt = count_stmt.where(VehicleAssessment.risk_tier == risk_tier)
+
+        if make:
+            stmt = stmt.where(VehicleAssessment.make.ilike(f"%{make.strip()}%"))
+            count_stmt = count_stmt.where(VehicleAssessment.make.ilike(f"%{make.strip()}%"))
+
+        stmt = stmt.order_by(VehicleAssessment.created_at.desc()).offset(skip).limit(limit)
+
+        total_res = await db.execute(count_stmt)
+        total = total_res.scalar() or 0
+
+        items_res = await db.execute(stmt)
+        records = items_res.scalars().all()
+
+        formatted_items = [_format_assessment_read(r) for r in records]
+
+        return VehicleAssessmentListResponse(
+            total=total,
+            skip=skip,
+            limit=limit,
+            items=formatted_items,
+        )
+    except Exception as exc:
+        logger.error(f"Error querying vehicle assessments list: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to retrieve vehicle assessments. Database may be unavailable.",
+        )
 
 
 @router.get(
@@ -56,6 +161,7 @@ async def get_vehicle_standards():
 )
 async def assess_vehicle_safety(
     payload: VehicleAssessmentCreate,
+    current_user: Optional[User] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ):
     """Run an explainable preliminary assessment on vehicle condition.
@@ -130,6 +236,7 @@ async def assess_vehicle_safety(
         },
         legal_disclaimer_version=eval_result.legal_disclaimer_version,
         disclaimer_acknowledged=True,
+        user_id=current_user.id if current_user else None,
     )
 
     try:
@@ -177,6 +284,7 @@ async def assess_vehicle_safety(
         document_verification_source=eval_result.document_verification_source,
         disclaimer_text=eval_result.disclaimer_text,
         legal_disclaimer_version=assessment_record.legal_disclaimer_version,
+        user_id=assessment_record.user_id,
         created_at=assessment_record.created_at,
     )
 
@@ -188,9 +296,18 @@ async def assess_vehicle_safety(
 )
 async def get_vehicle_assessment(
     assessment_id: UUID,
+    current_user: Optional[User] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ):
-    """Retrieve an existing vehicle assessment by its UUID."""
+    """Retrieve an existing vehicle assessment by its UUID.
+
+    Security Rule:
+    - If the assessment was saved by an authenticated user:
+      - Unauthenticated callers receive 401 Unauthorized.
+      - Other ordinary users receive 403 Forbidden.
+      - Owner or Road Authorities can access the record.
+    - Public/anonymous assessments are accessible to all callers.
+    """
     try:
         result = await db.execute(
             select(VehicleAssessment).where(VehicleAssessment.id == assessment_id)
@@ -203,37 +320,21 @@ async def get_vehicle_assessment(
                 detail=f"Vehicle assessment with ID '{assessment_id}' not found.",
             )
 
-        details = record.assessment_details or {}
-        raw_breakdown = details.get("parameter_breakdown", [])
+        # Enforce user ownership on private assessments
+        if record.user_id is not None:
+            if not current_user:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Authentication required to view this saved vehicle assessment.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            if current_user.id != record.user_id and current_user.role != "authority":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied. You do not have permission to view this vehicle assessment.",
+                )
 
-        return VehicleAssessmentRead(
-            id=record.id,
-            make=record.make,
-            model=record.model,
-            year=record.year,
-            odometer_km=record.odometer_km,
-            vehicle_category=details.get("vehicle_category", "unknown"),
-            brake_pad_thickness_mm=record.brake_pad_thickness_mm,
-            tyre_tread_depth_mm=record.tyre_tread_depth_mm,
-            service_records_count=record.service_records_count,
-            past_accidents_count=record.past_accidents_count,
-            puc_valid=details.get("puc_valid"),
-            insurance_valid=details.get("insurance_valid"),
-            fitness_certificate_valid=details.get("fitness_certificate_valid"),
-            disclaimer_acknowledged=record.disclaimer_acknowledged,
-            preliminary_score=record.preliminary_score,
-            risk_tier=record.risk_tier,
-            critical_warnings=record.critical_warnings,
-            statutory_violations=details.get("statutory_violations", []),
-            advisory_warnings=details.get("advisory_warnings", []),
-            parameter_breakdown=[ParameterAuditItem(**item) for item in raw_breakdown],
-            missing_unverified_attributes=details.get("missing_unverified_attributes", []),
-            data_completeness=details.get("data_completeness", "Standard"),
-            document_verification_source=details.get("document_verification_source", "self_reported_unverified"),
-            disclaimer_text=MANDATORY_DISCLAIMER_TEXT,
-            legal_disclaimer_version=record.legal_disclaimer_version,
-            created_at=record.created_at,
-        )
+        return _format_assessment_read(record)
 
     except HTTPException:
         raise

@@ -4,6 +4,7 @@ import logging
 from typing import AsyncGenerator, Dict, Any, Optional
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import declarative_base
+from sqlalchemy.pool import NullPool
 from sqlalchemy import text
 
 from app.core.config import settings
@@ -31,8 +32,7 @@ engine = create_async_engine(
     settings.DATABASE_URL,
     echo=settings.DEBUG,
     future=True,
-    pool_pre_ping=True,
-    pool_recycle=300,
+    poolclass=NullPool,
 )
 
 # Async Session Factory

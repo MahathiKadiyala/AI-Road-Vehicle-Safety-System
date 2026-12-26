@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
-from app.core.database import init_db
+from app.core.database import check_database_connectivity
 from app.api.v1.router import api_router
 from app.api.v1.endpoints.health import get_health_status
 from app.schemas.health import HealthResponse
@@ -30,13 +30,16 @@ async def lifespan(app: FastAPI):
     # Ensure uploads directory exists
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
 
-    # Initialize database tables and PostGIS extension safely
-    logger.info("Initializing database connectivity...")
-    init_res = await init_db()
-    if init_res.get("tables_created"):
-        logger.info("Database tables verified/created successfully.")
+    # Schema changes are applied explicitly through reviewed Alembic migrations.
+    logger.info("Checking database connectivity...")
+    db_status = await check_database_connectivity()
+    if db_status.get("connected"):
+        logger.info(
+            "Database connected; PostGIS %s.",
+            "enabled" if db_status.get("postgis_enabled") else "not enabled",
+        )
     else:
-        logger.warning(f"Database initialization status: {init_res.get('error')}")
+        logger.warning("Database is unavailable: %s", db_status.get("error"))
 
     yield
 

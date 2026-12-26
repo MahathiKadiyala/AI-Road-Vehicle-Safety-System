@@ -456,3 +456,126 @@ async def test_get_hospital_by_id_invalid_uuid():
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.get("/api/v1/hospitals/not-a-valid-uuid")
         assert resp.status_code == 422
+
+
+# ==============================================================================
+# 9. Hospital Seeder & Clinical Classification Safety Tests
+# ==============================================================================
+
+def test_hospital_seeder_facility_classifications():
+    """Verify hospital classifications prevent misleading emergency routing."""
+    from scripts.seed_verified_hospitals import VERIFIED_HOSPITALS
+
+    hosp_map = {h["name"]: h for h in VERIFIED_HOSPITALS}
+    assert len(hosp_map) == 7
+
+    # 1. Sri Jayadeva must be classified as Cardiac Care, never generic trauma
+    jayadeva = hosp_map["Sri Jayadeva Institute of Cardiovascular Sciences"]
+    assert jayadeva["facility_type"] == "Cardiac Care"
+    assert "trauma" not in jayadeva["facility_type"].lower()
+    assert jayadeva["has_emergency_service"] is True
+    assert jayadeva["contact_phone"] == "+91-80-22972220"
+
+    # 2. NIMHANS must be explicitly classified as neurotrauma
+    nimhans = hosp_map["NIMHANS Neuro & Trauma Centre"]
+    assert nimhans["facility_type"] == "Trauma Center (Neuro)"
+    assert "neuro" in nimhans["facility_type"].lower()
+    assert nimhans["has_emergency_service"] is True
+
+    # 3. Bowring Hospital must be Multi Specialty, not Super Specialty
+    bowring = hosp_map["Bowring and Lady Curzon Hospital"]
+    assert bowring["facility_type"] == "Multi Specialty"
+    assert bowring["facility_type"] != "Super Specialty"
+
+    # 4. Victoria Hospital must be Trauma Center (Level-1 polytrauma)
+    victoria = hosp_map["Victoria Hospital Trauma Care Centre"]
+    assert victoria["facility_type"] == "Trauma Center"
+
+    # 5. KC General Hospital must be General Hospital
+    kc = hosp_map["KC General Hospital"]
+    assert kc["facility_type"] == "General Hospital"
+
+    # 6. St. John's and Manipal must be Multi Specialty with direct emergency desks
+    st_johns = hosp_map["St. John's Medical College Hospital"]
+    assert st_johns["facility_type"] == "Multi Specialty"
+    assert st_johns["contact_phone"] == "+91-80-22065200"
+
+    manipal = hosp_map["Manipal Hospital Old Airport Road"]
+    assert manipal["facility_type"] == "Multi Specialty"
+    assert manipal["contact_phone"] == "+91-80-22221111"
+
+
+def test_hospital_seeder_provenance_metadata():
+    """Verify all 7 hospitals have documented source URLs and organizations."""
+    from scripts.seed_verified_hospitals import VERIFIED_HOSPITALS
+
+    for h in VERIFIED_HOSPITALS:
+        assert "source_url" in h, f"Missing source_url in {h['name']}"
+        assert h["source_url"].startswith("http://") or h["source_url"].startswith("https://")
+        assert "source_organization" in h, f"Missing source_organization in {h['name']}"
+        assert len(h["source_organization"].strip()) > 5
+
+
+def test_emergency_phone_formatting():
+    """Verify emergency phone numbers are well-formed and non-empty."""
+    from scripts.seed_verified_hospitals import VERIFIED_HOSPITALS
+
+    for h in VERIFIED_HOSPITALS:
+        phone = h.get("contact_phone")
+        assert phone is not None, f"Phone missing for {h['name']}"
+        assert phone.startswith("+91-80-"), f"Unexpected phone format: {phone}"
+        assert len(phone) >= 14
+
+
+def test_static_bed_capacity_reference_semantics():
+    """Verify static bed capacity is documented as reference benchmarks, not live telemetry."""
+    from app.schemas.hospital import NearbyHospitalsResponse, HospitalBase
+
+    # Model field description must disclaim live telemetry
+    field_info = HospitalBase.model_fields["total_beds_reference"]
+    assert field_info.description is not None
+    assert "not live telemetry" in field_info.description.lower()
+
+    # Response disclaimer must warn that bed capacity is static reference benchmarks
+    dummy_resp = NearbyHospitalsResponse(
+        center_latitude=12.9716,
+        center_longitude=77.5946,
+        search_radius_meters=5000.0,
+        total_found=0,
+        spatial_engine="postgis",
+        emergency_only_filter=False,
+    )
+    assert "static reference benchmarks, NOT live bed telemetry" in dummy_resp.disclaimer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_seeded", [False, True])
+async def test_seeder_dry_run_and_idempotency(already_seeded):
+    """Dry runs and repeated seeding must never start a write transaction."""
+    from unittest.mock import MagicMock
+    from scripts import seed_verified_hospitals as seeder
+
+    with patch.object(seeder, "create_async_engine") as factory:
+        engine = factory.return_value
+        engine.dispose = AsyncMock()
+        conn = engine.connect.return_value.__aenter__.return_value
+        rows = MagicMock()
+        rows.fetchall.return_value = (
+            [(h["name"],) for h in seeder.VERIFIED_HOSPITALS] if already_seeded else []
+        )
+        conn.execute = AsyncMock(return_value=rows)
+        assert await seeder.seed_hospitals(dry_run=not already_seeded) == 0
+        conn.execute.assert_awaited_once()
+        assert str(conn.execute.await_args.args[0]).strip() == "SELECT name FROM hospitals;"
+        engine.begin.assert_not_called()
+        engine.dispose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_live_seeder_dry_run():
+    from app.core.database import check_database_connectivity
+    from scripts.seed_verified_hospitals import seed_hospitals
+
+    if not (await check_database_connectivity())["connected"]:
+        pytest.skip("Live hospital dry run requires a reachable, authenticated database")
+    assert await seed_hospitals(dry_run=True) == 0

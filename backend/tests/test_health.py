@@ -6,6 +6,29 @@ from app.main import app
 
 
 @pytest.mark.asyncio
+async def test_startup_checks_database_without_creating_schema():
+    """Keep schema changes under explicit Alembic migration control."""
+    with patch(
+        "app.main.check_database_connectivity",
+        new=AsyncMock(
+            return_value={
+                "connected": True,
+                "postgis_enabled": True,
+                "error": None,
+            }
+        ),
+    ) as check_database, patch("app.main.os.makedirs"), patch(
+        "app.core.database.init_db",
+        new=AsyncMock(side_effect=AssertionError("startup must not create tables")),
+    ) as initialize_schema:
+        async with app.router.lifespan_context(app):
+            pass
+
+    check_database.assert_awaited_once()
+    initialize_schema.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_root_health_endpoint():
     """Test that GET /health returns HTTP 200 with complete diagnostics."""
     transport = ASGITransport(app=app)
