@@ -110,7 +110,6 @@ AI-Road-Vehicle-Safety-System/
 │   │   │   ├── artifacts/                 # Checkpoints directory (gitignored: .pt, .json)
 │   │   │   ├── dataset/
 │   │   │   │   ├── convert_rdd.py         # RDD2020 XML to YOLO dataset converter
-│   │   │   │   └── validate_yolo.py       # Dataset structure, label bounds & pair validator
 │   │   │   ├── risk/
 │   │   │   │   ├── metrics.py             # ROC-AUC, PR-AUC, Brier score calibration metrics
 │   │   │   │   ├── predictor.py           # RiskPredictor with honest unavailable status
@@ -120,9 +119,10 @@ AI-Road-Vehicle-Safety-System/
 │   │   ├── schemas/                       # Pydantic v2 schemas: hazard, damage, vehicle, risk, hospital
 │   │   └── main.py                        # FastAPI entrypoint, security headers & error handlers
 │   ├── scripts/
+│   │   ├── validate_dataset.py            # Dataset structure, label bounds & split leakage validator
 │   │   ├── migrate_hazard_geom.py         # Idempotent PostGIS geometry backfill migration
 │   │   └── seed_verified_hospitals.py     # Idempotent verified emergency hospital seeder
-│   ├── tests/                             # Pytest suite: 167 tests (unit, integration, security)
+│   ├── tests/                             # Pytest regression suite (unit, integration, security)
 │   ├── requirements.txt                   # Production and ML dependencies
 │   ├── pytest.ini                         # Pytest configuration
 │   └── .env.example                       # Documented environment template (no real secrets)
@@ -191,11 +191,11 @@ Interactive OpenAPI documentation is served at [http://127.0.0.1:8000/api/v1/doc
   - `3: D40` — Pothole
 - **Dataset Specification**: Formatted in YOLO coordinate bounding boxes ($[0, 1]$ normalized `class_id x_center y_center width height`). Converted from RDD2020 Pascal VOC XML annotations via:
   ```powershell
-  python backend/app/ml/dataset/convert_rdd.py --rdd-dir ./datasets/rdd2020 --output-dir ./datasets/yolo_rdd
+  python backend/app/ml/dataset/convert_rdd.py --rdd-dir datasets\rdd2020 --output-dir datasets\yolo_rdd --split-mode group --group-size 75
   ```
 - **Validation**: Verify image/label pairing, coordinate bounds, and split separation:
   ```powershell
-  python backend/app/ml/dataset/validate_yolo.py --dataset-dir ./datasets/yolo_rdd
+  python backend/scripts/validate_dataset.py datasets\yolo_rdd --format yolo --output-json datasets\yolo_rdd\validation_report.json
   ```
 - **Reproducible Training Command**:
   ```powershell
@@ -203,7 +203,8 @@ Interactive OpenAPI documentation is served at [http://127.0.0.1:8000/api/v1/doc
   ```
 - **Checkpoint Location**: `backend/app/ml/artifacts/road_damage_yolo.pt`
 - **Current Operational Status**:
-  - Model converter, dataset validator, inference service, and visualizer are **100% complete and tested**.
+  - Converter and validator behavior is covered by regression tests. Group splitting purges immediately adjacent training frames around held-out sequence chunks, and validation fails if any such leakage remains.
+  - The full RDD2020 corpus is not stored in this repository; a real-data conversion and sequence audit must pass before training. Do not treat synthetic unit-test fixtures as a dataset audit.
   - Trained neural network weights are excluded from Git to prevent repository bloat. When the weights file is absent, the backend reports honest `503 SERVICE_UNAVAILABLE (MODEL_UNAVAILABLE)` status and never outputs fake or random detections.
 
 ### B. Corridor Accident-Risk Prediction (XGBoost + TreeSHAP)
@@ -221,8 +222,7 @@ Interactive OpenAPI documentation is served at [http://127.0.0.1:8000/api/v1/doc
   - Model: `backend/app/ml/artifacts/accident_risk_xgb.json`
   - Preprocessor: `backend/app/ml/artifacts/preprocessor.joblib`
 - **Current Operational Status**:
-  - Feature processing pipeline, spatial hazard integration, validation metrics, and API endpoints are **100% complete and tested**.
-  - Returns honest `503 SERVICE_UNAVAILABLE (MODEL_UNAVAILABLE)` with transparent provenance disclosures until calibrated on verified departmental crash records. The spatial hazard density metrics continue to be computed in real-time.
+  - The API and spatial hazard-density workflow are implemented and covered by tests, but no calibrated risk model or verified crash dataset is present in this checkout. Predictions remain honestly unavailable until trained and evaluated on traceable crash records; spatial hazard density remains available.
 
 ---
 
@@ -260,8 +260,8 @@ docker run --name postgis-roadsafety -e POSTGRES_PASSWORD=postgres -e POSTGRES_D
 1. Open PowerShell, navigate to `backend`, and create a virtual environment:
    ```powershell
    cd backend
-   python -m venv venv
-   .\venv\Scripts\Activate.ps1
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
    ```
 2. Install Python dependencies:
    ```powershell
@@ -275,6 +275,9 @@ docker run --name postgis-roadsafety -e POSTGRES_PASSWORD=postgres -e POSTGRES_D
    ```
 4. Run migrations and seed verified reference facilities safely:
    ```powershell
+   # Apply the reviewed schema before starting the API
+   alembic upgrade head
+
    # Backfill PostGIS geometry (dry-run first)
    python scripts/migrate_hazard_geom.py --dry-run
    python scripts/migrate_hazard_geom.py --execute
@@ -283,9 +286,9 @@ docker run --name postgis-roadsafety -e POSTGRES_PASSWORD=postgres -e POSTGRES_D
    python scripts/seed_verified_hospitals.py --dry-run
    python scripts/seed_verified_hospitals.py --execute
    ```
-5. Run the comprehensive test suite (166+ passing tests):
+5. Run the backend regression suite:
    ```powershell
-   pytest -v
+   python -m pytest -q
    ```
 6. Start the FastAPI development server:
    ```powershell

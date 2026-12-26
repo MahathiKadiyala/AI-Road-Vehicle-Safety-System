@@ -19,7 +19,7 @@ Before deploying any build to staging or production, run the automated verificat
 
 ```powershell
 # 1. Backend test suite (166+ unit, integration, and security tests)
-& backend\venv\Scripts\python.exe -m pytest backend/tests -v
+& backend\.venv\Scripts\python.exe -m pytest backend/tests -v
 
 # 2. Frontend production compilation and typecheck
 npm --prefix frontend run build
@@ -91,7 +91,23 @@ GRANT ALL PRIVILEGES ON DATABASE roadsafety_prod TO roadsafety_app;
 GRANT ALL ON SCHEMA public TO roadsafety_app;
 ```
 
-### Step 2: Safe Migration Backfill
+### Step 2: Run Alembic Database Migrations
+Apply versioned schema migrations to create all tables (`hazards`, `vehicle_assessments`, `hospitals`), spatial geometries, and indexes:
+```powershell
+# Navigate to backend directory
+cd backend
+
+# Inspect offline SQL generation (safe dry-run without executing against DB)
+alembic upgrade head --sql
+
+# Apply migrations to configured database
+alembic upgrade head
+
+# Rollback one migration revision if needed
+# alembic downgrade -1
+```
+
+### Step 3: Safe Migration Backfill
 Run the geometry backfill migration script:
 ```powershell
 # Run dry-run first to inspect pending records safely
@@ -101,7 +117,7 @@ python backend/scripts/migrate_hazard_geom.py --dry-run
 python backend/scripts/migrate_hazard_geom.py --execute
 ```
 
-### Step 3: Seed Verified Emergency Facilities
+### Step 4: Seed Verified Emergency Facilities
 Populate verified public health reference facilities:
 ```powershell
 # Safe dry-run inspection
