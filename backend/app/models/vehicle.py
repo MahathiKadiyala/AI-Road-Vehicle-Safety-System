@@ -1,7 +1,7 @@
 """Vehicle Assessment ORM model for preliminary rule-based condition checks."""
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Integer, Float, DateTime, JSON, Boolean, Index
+from sqlalchemy import Column, ForeignKey, String, Integer, Float, DateTime, JSON, Boolean, Index
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.core.database import Base
@@ -30,7 +30,11 @@ class VehicleAssessment(Base):
     assessment_details = Column(JSON, nullable=True, default=dict)
     legal_disclaimer_version = Column(String(50), nullable=False, default="CMVR-AIS-Advisory-v2.0")
     disclaimer_acknowledged = Column(Boolean, nullable=False, default=True)
-    user_id = Column(UUID(as_uuid=True), nullable=True)
+    user_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", name="fk_vehicle_assessments_user_id", ondelete="RESTRICT"),
+        nullable=True,
+    )
 
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 

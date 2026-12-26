@@ -28,7 +28,7 @@ def test_alembic_configuration_and_head(alembic_config: Config):
     script = ScriptDirectory.from_config(alembic_config)
     heads = script.get_heads()
     assert len(heads) == 1, f"Expected exactly 1 migration head, found: {heads}"
-    assert heads[0] == "0003_user_data_access"
+    assert heads[0] == "0004_owner_foreign_keys"
 
 
 def test_baseline_revision_metadata(alembic_config: Config):
@@ -93,4 +93,11 @@ def test_offline_sql_generation(alembic_config: Config, capsys: pytest.CaptureFi
     assert "idx_hospitals_geom" in sql_output
     assert "idx_hazards_user_id" in sql_output
     assert "idx_vehicle_user_id" in sql_output
+    for table in ("hazards", "vehicle_assessments"):
+        assert f"fk_{table}_user_id FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE RESTRICT" in sql_output
+        column = Base.metadata.tables[table].c.user_id
+        assert column.nullable
+        fk, = column.foreign_keys
+        assert fk.target_fullname == "users.id"
+        assert fk.ondelete == "RESTRICT"
     assert "COMMIT;" in sql_output

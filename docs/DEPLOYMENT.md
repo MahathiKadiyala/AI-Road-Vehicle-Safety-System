@@ -92,6 +92,19 @@ GRANT ALL ON SCHEMA public TO roadsafety_app;
 ```
 
 ### Step 2: Run Alembic Database Migrations
+
+Before upgrading an existing database, verify a restorable backup and check the current revision with `alembic current`. For revision `0003_user_data_access`, check both ownership columns before applying `0004_owner_foreign_keys`.
+
+```sql
+SELECT 'hazards' AS source, count(*) AS orphan_count FROM hazards h
+WHERE h.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = h.user_id)
+UNION ALL
+SELECT 'vehicle_assessments', count(*) FROM vehicle_assessments v
+WHERE v.user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = v.user_id);
+```
+
+Both counts should be zero. Investigate unexpected owners before upgrading. The migration preserves guest records with null owners and prevents deleting users who own records. It validates both constraints in one transaction and aborts on invalid links or a lock wait over five seconds. Schedule it during low traffic because validation can block writes. After upgrading, compare `alembic current` with `alembic heads`.
+
 Apply versioned schema migrations to create all tables (`hazards`, `vehicle_assessments`, `hospitals`), spatial geometries, and indexes:
 ```powershell
 # Navigate to backend directory
