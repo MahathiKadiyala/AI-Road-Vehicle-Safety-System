@@ -560,7 +560,17 @@ async def test_reproducible_risk_training_pipeline_and_predictor(tmp_path):
         "density_per_sqkm": 3.5,
     }
 
-    pred_resp = await predictor.predict_async(req, spatial_density)
+    legacy = await predictor.predict_async(req, spatial_density)
+    pred_resp = await predictor.predict_async(req, {
+        "by_type": {"pothole": 2, "crack": 5},
+        "density_per_sqkm": 3.5,
+    })
+    assert pred_resp.features_used["pothole_count_nearby"] == 2
+    assert pred_resp.features_used["crack_count_nearby"] == 5
+    assert pred_resp.risk_score == legacy.risk_score
+    sparse = await predictor.predict_async(req, {"by_type": {"crack": 3}})
+    assert sparse.features_used["pothole_count_nearby"] == 0
+    assert sparse.features_used["crack_count_nearby"] == 3
     assert 0.0 <= pred_resp.risk_score <= 100.0
     assert pred_resp.risk_tier in ("Low", "Medium", "High", "Critical")
     assert len(pred_resp.feature_contributions) > 0

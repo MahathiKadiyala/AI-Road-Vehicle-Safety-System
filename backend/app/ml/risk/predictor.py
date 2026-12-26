@@ -173,8 +173,14 @@ class AccidentRiskPredictor:
         bias: float = float(artifact.get("bias", 0.0))
 
         # Extract feature values from request and spatial density probe
-        pothole_count = float(spatial_density_data.get("pothole_count", 0))
-        crack_count = float(spatial_density_data.get("crack_count", 0))
+        # The spatial API groups counts by type. Retain flat inputs for older callers.
+        by_type = spatial_density_data.get("by_type")
+        if by_type is None:
+            pothole_count = float(spatial_density_data.get("pothole_count", 0))
+            crack_count = float(spatial_density_data.get("crack_count", 0))
+        else:
+            pothole_count = float(by_type.get("pothole", 0))
+            crack_count = float(by_type.get("crack", 0))
         density = float(spatial_density_data.get("density_per_sqkm", 0.0))
         speed_limit = float(request.speed_limit_kmh)
 
