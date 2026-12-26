@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { MapContainer as LeafletMap, TileLayer, Marker, Popup, useMapEvents, useMap } from 'react-leaflet';
 import L from 'leaflet';
-import { MapPin, Navigation, Eye, Crosshair, ShieldAlert, Ambulance } from 'lucide-react';
-import { Hazard } from '../../types';
+import { MapPin, ShieldAlert, Ambulance } from 'lucide-react';
+import { Hazard, HazardStatus } from '../../types';
 import { getHazardImageUrl } from '../../services/api';
+import { StatusBadge } from '../common/StatusBadge';
 
 interface MapContainerProps {
   initialLat?: number;
@@ -22,6 +23,13 @@ const severityColors: Record<string, string> = {
   medium: '#f59e0b',
   high: '#f97316',
   critical: '#ef4444',
+};
+const hazardStatusVariants: Record<HazardStatus, 'success' | 'warning' | 'danger' | 'info' | 'neutral'> = {
+  reported: 'neutral',
+  verified: 'success',
+  in_progress: 'info',
+  resolved: 'success',
+  dismissed: 'neutral',
 };
 
 // Custom modern SVG marker for Leaflet using DivIcon (avoids broken PNG bundle issues)
@@ -43,7 +51,7 @@ const createModernPin = (color: string = '#0284c7') => {
           box-shadow: 0 4px 14px rgba(15,23,42,0.25);
           border: 2px solid white;
         ">
-          <div style="transform: rotate(45deg); font-size: 14px;">📍</div>
+          <div style="transform: rotate(45deg); font-size: 18px; font-weight: 700;">•</div>
         </div>
       </div>
     `,
@@ -73,7 +81,7 @@ const createHazardPin = (severity: string) => {
           box-shadow: 0 3px 12px rgba(15,23,42,0.25);
           border: 2px solid white;
         ">
-          <div style="transform: rotate(45deg); font-size: 12px;">⚠️</div>
+          <div style="transform: rotate(45deg); font-size: 16px; font-weight: 700;">!</div>
         </div>
       </div>
     `,
@@ -102,6 +110,26 @@ const MapFlyTo: React.FC<{ lat: number; lon: number; zoom?: number }> = ({ lat, 
   return null;
 };
 
+const MapResizeHandler: React.FC = () => {
+  const map = useMap();
+
+  useEffect(() => {
+    const mapContainer = map.getContainer();
+    const invalidateSize = () => map.invalidateSize({ pan: false });
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(invalidateSize);
+      observer.observe(mapContainer);
+      return () => observer.disconnect();
+    }
+
+    window.addEventListener('resize', invalidateSize);
+    return () => window.removeEventListener('resize', invalidateSize);
+  }, [map]);
+
+  return null;
+};
+
 export const MapContainer: React.FC<MapContainerProps> = ({
   initialLat = 12.9716, // Bangalore default
   initialLon = 77.5946,
@@ -116,6 +144,13 @@ export const MapContainer: React.FC<MapContainerProps> = ({
     lat: initialLat,
     lon: initialLon,
   });
+  const hazardMarkers = useRef<Record<string, L.Marker | null>>({});
+
+  useEffect(() => {
+    if (focusHazard) {
+      hazardMarkers.current[focusHazard.id]?.openPopup();
+    }
+  }, [focusHazard]);
 
   const handleMapClick = (lat: number, lon: number) => {
     setClickedCoord({ lat, lon });
@@ -124,50 +159,20 @@ export const MapContainer: React.FC<MapContainerProps> = ({
     }
   };
 
-  const samplePin = createModernPin('#0284c7');
+  const selectedLocationIcon = createModernPin('#0284c7');
 
   return (
-    <div className="relative w-full h-[540px] rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-md">
-      {/* Floating Map HUD Top */}
-      <div className="absolute top-4 left-4 z-[400] flex flex-wrap items-center gap-2 pointer-events-none">
-        <div className="bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-200/90 shadow-md pointer-events-auto flex items-center gap-2 text-xs">
-          <Navigation className="w-3.5 h-3.5 text-sky-600" />
-          <span className="font-semibold text-slate-800">OpenStreetMap Live Layer</span>
-          <span className="text-[10px] text-slate-500 font-mono">EPSG:4326</span>
-        </div>
-
-        {clickedCoord && (
-          <div className="bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-200/90 shadow-md pointer-events-auto flex items-center gap-2 text-xs">
-            <Crosshair className="w-3.5 h-3.5 text-emerald-600" />
-            <span className="font-mono text-slate-700 font-medium">
-              {clickedCoord.lat.toFixed(5)}, {clickedCoord.lon.toFixed(5)}
-            </span>
-          </div>
-        )}
-
-        {hazards.length > 0 && (
-          <div className="bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-200/90 shadow-md pointer-events-auto flex items-center gap-2 text-xs">
-            <MapPin className="w-3.5 h-3.5 text-amber-600" />
-            <span className="text-slate-700 font-medium">{hazards.length} hazard{hazards.length !== 1 ? 's' : ''} on map</span>
-          </div>
-        )}
-      </div>
-
-      {/* Floating Map HUD Bottom Helper */}
-      <div className="absolute bottom-4 left-4 z-[400] pointer-events-none">
-        <div className="bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-200/90 shadow-md pointer-events-auto flex items-center gap-2 text-[11px] text-slate-600">
-          <Eye className="w-3.5 h-3.5 text-sky-600" />
-          <span>Click anywhere on the map to set a hazard location. Markers indicate reported hazards.</span>
-        </div>
-      </div>
-
-      {/* Actual Leaflet Map Canvas */}
+    <div
+      className="relative w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"
+      style={{ height: 'clamp(22rem, 68vh, 46rem)' }}
+    >
       <LeafletMap
         center={[initialLat, initialLon]}
         zoom={initialZoom}
         scrollWheelZoom={true}
         className="w-full h-full"
       >
+        <MapResizeHandler />
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
@@ -183,29 +188,28 @@ export const MapContainer: React.FC<MapContainerProps> = ({
 
         {/* Selected location marker */}
         {clickedCoord && (
-          <Marker position={[clickedCoord.lat, clickedCoord.lon]} icon={samplePin}>
+          <Marker position={[clickedCoord.lat, clickedCoord.lon]} icon={selectedLocationIcon}>
             <Popup>
-              <div className="text-xs space-y-1">
-                <div className="font-bold text-sky-700 flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5" />
-                  Selected Report Location
-                </div>
-                <div className="text-slate-700 font-mono text-[11px]">
-                  Latitude: {clickedCoord.lat.toFixed(5)}<br />
-                  Longitude: {clickedCoord.lon.toFixed(5)}
-                </div>
-                <p className="text-[10px] text-slate-500 pt-1 border-t border-slate-100">
-                  Use the report form to submit a hazard report at this location.
+              <div className="space-y-3">
+                <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                  <MapPin className="h-4 w-4 text-blue-600" />
+                  Selected map location
+                </h3>
+                <p className="font-mono text-sm text-slate-700">
+                  {clickedCoord.lat.toFixed(5)}, {clickedCoord.lon.toFixed(5)}
+                </p>
+                <p className="ui-secondary border-t border-slate-200 pt-2">
+                  Use this point when creating a hazard report or starting a risk assessment.
                 </p>
                 {(onNavigateToRisk || onNavigateToEmergency) && (
-                  <div className="pt-2 border-t border-slate-100 flex flex-col gap-1.5">
+                  <div className="border-t border-slate-200 pt-3 flex flex-col gap-2">
                     {onNavigateToRisk && (
                       <button
                         type="button"
                         onClick={() => onNavigateToRisk(clickedCoord.lat, clickedCoord.lon)}
-                        className="w-full text-[10px] font-bold px-2 py-1 rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition-colors flex items-center justify-center gap-1 cursor-pointer"
+                        className="ui-button ui-button-outline w-full"
                       >
-                        <ShieldAlert className="w-3 h-3 text-indigo-600" />
+                        <ShieldAlert className="h-4 w-4 text-blue-600" />
                         <span>Assess Corridor Risk Here</span>
                       </button>
                     )}
@@ -213,9 +217,9 @@ export const MapContainer: React.FC<MapContainerProps> = ({
                       <button
                         type="button"
                         onClick={() => onNavigateToEmergency(clickedCoord.lat, clickedCoord.lon)}
-                        className="w-full text-[10px] font-bold px-2 py-1 rounded-md bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 transition-colors flex items-center justify-center gap-1 cursor-pointer"
+                        className="ui-button ui-button-outline w-full"
                       >
-                        <Ambulance className="w-3 h-3 text-rose-600" />
+                        <Ambulance className="h-4 w-4 text-rose-600" />
                         <span>Find Hospitals Near Pin</span>
                       </button>
                     )}
@@ -234,20 +238,31 @@ export const MapContainer: React.FC<MapContainerProps> = ({
           return (
             <Marker
               key={hazard.id}
+              ref={(marker) => {
+                hazardMarkers.current[hazard.id] = marker;
+              }}
               position={[hazard.latitude, hazard.longitude]}
               icon={hazardPin}
             >
-              <Popup maxWidth={280} minWidth={200}>
-                <div className="text-xs space-y-2" style={{ minWidth: '180px' }}>
-                  <div>
-                    <div className="font-bold text-slate-900 text-sm">{hazard.title}</div>
-                    <div className="text-[10px] text-slate-500 mt-0.5 capitalize">
-                      Citizen Report · {hazard.hazard_type} · {hazard.severity} severity
+              <Popup maxWidth={320} minWidth={220}>
+                <div className="space-y-3" style={{ minWidth: '200px' }}>
+                  <div className="space-y-2">
+                    <h3 className="text-base font-semibold text-slate-900">{hazard.title}</h3>
+                    <p className="ui-secondary capitalize">{hazard.hazard_type.replace(/_/g, ' ')}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <StatusBadge
+                        status={`${hazard.severity} severity`}
+                        variant={hazard.severity === 'critical' ? 'danger' : hazard.severity === 'high' || hazard.severity === 'medium' ? 'warning' : 'success'}
+                      />
+                      <StatusBadge
+                        status={hazard.status.replace(/_/g, ' ')}
+                        variant={hazardStatusVariants[hazard.status]}
+                      />
                     </div>
                   </div>
 
                   {hazard.description && (
-                    <p className="text-slate-700 text-[11px] leading-relaxed">
+                    <p className="ui-body">
                       {hazard.description}
                     </p>
                   )}
@@ -257,31 +272,35 @@ export const MapContainer: React.FC<MapContainerProps> = ({
                       <img
                         src={imageUrl}
                         alt={hazard.title}
-                        className="w-full h-24 object-cover"
+                        className="w-full h-32 object-cover"
                         onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
                       />
                     </div>
                   )}
 
-                  <div className="text-[10px] text-slate-600 font-mono pt-1.5 border-t border-slate-100 space-y-0.5">
-                    <div>📍 {hazard.latitude.toFixed(5)}, {hazard.longitude.toFixed(5)}</div>
-                    <div>🕐 {new Date(hazard.created_at).toLocaleString()}</div>
-                    <div>📋 Status: <span className="capitalize">{hazard.status}</span></div>
+                  <div className="border-t border-slate-200 pt-3 space-y-2">
+                    <div className="ui-secondary">Location</div>
+                    <div className="font-mono text-sm text-slate-700">
+                      {hazard.latitude.toFixed(5)}, {hazard.longitude.toFixed(5)}
+                    </div>
+                    <div className="ui-secondary">
+                      Reported {new Date(hazard.created_at).toLocaleString()}
+                    </div>
                   </div>
 
-                  <div className="text-[9px] text-slate-400 italic pt-1 border-t border-slate-100">
-                    User-submitted observation — not verified by AI or authorities.
+                  <div className="ui-secondary border-t border-slate-200 pt-2">
+                    User-submitted observation; status is shown as reported by the system.
                   </div>
 
                   {(onNavigateToRisk || onNavigateToEmergency) && (
-                    <div className="pt-2 border-t border-slate-100 flex flex-col gap-1.5">
+                    <div className="border-t border-slate-200 pt-3 flex flex-col gap-2">
                       {onNavigateToRisk && (
                         <button
                           type="button"
                           onClick={() => onNavigateToRisk(hazard.latitude, hazard.longitude)}
-                          className="w-full text-[10px] font-bold px-2 py-1 rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition-colors flex items-center justify-center gap-1 cursor-pointer"
+                          className="ui-button ui-button-outline w-full"
                         >
-                          <ShieldAlert className="w-3 h-3 text-indigo-600" />
+                          <ShieldAlert className="h-4 w-4 text-blue-600" />
                           <span>Assess Corridor Risk</span>
                         </button>
                       )}
@@ -289,9 +308,9 @@ export const MapContainer: React.FC<MapContainerProps> = ({
                         <button
                           type="button"
                           onClick={() => onNavigateToEmergency(hazard.latitude, hazard.longitude)}
-                          className="w-full text-[10px] font-bold px-2 py-1 rounded-md bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 transition-colors flex items-center justify-center gap-1 cursor-pointer"
+                          className="ui-button ui-button-outline w-full"
                         >
-                          <Ambulance className="w-3 h-3 text-rose-600" />
+                          <Ambulance className="h-4 w-4 text-rose-600" />
                           <span>Locate Nearby Hospitals</span>
                         </button>
                       )}

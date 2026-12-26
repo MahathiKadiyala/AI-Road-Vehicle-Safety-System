@@ -1,13 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ShieldAlert,
   Sparkles,
   AlertTriangle,
-  CheckCircle2,
   RotateCcw,
   MapPin,
   Activity,
-  FileCode,
   Gauge,
   Ambulance,
 } from 'lucide-react';
@@ -15,12 +13,17 @@ import {
   RiskModelStatus,
   HazardDensitySummary,
   RiskPredictionPayload,
+  RiskPredictionResult,
 } from '../../types';
 import {
+  ApiErrorKind,
+  ApiRequestError,
   fetchRiskModelStatus,
   fetchHazardDensity,
   predictAccidentRisk,
+  getApiErrorMessage,
 } from '../../services/api';
+import { StatusBadge } from '../common/StatusBadge';
 
 interface AccidentRiskViewProps {
   initialLat?: number;
@@ -41,6 +44,8 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
   const [modelStatus, setModelStatus] = useState<RiskModelStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState<boolean>(true);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusErrorKind, setStatusErrorKind] = useState<ApiErrorKind | null>(null);
+  const [predictionModelUnavailable, setPredictionModelUnavailable] = useState(false);
 
   // Form parameters
   const [latitude, setLatitude] = useState<number>(initialLat ?? 12.9716);
@@ -75,16 +80,23 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
   // Prediction attempt state
   const [predicting, setPredicting] = useState<boolean>(false);
   const [predictError, setPredictError] = useState<string | null>(null);
+  const [predictErrorKind, setPredictErrorKind] = useState<ApiErrorKind | null>(null);
+  const [prediction, setPrediction] = useState<RiskPredictionResult | null>(null);
+  const predictionLock = useRef(false);
 
   // Load model status on mount
   const loadStatus = async () => {
     setLoadingStatus(true);
     setStatusError(null);
+    setStatusErrorKind(null);
     try {
       const data = await fetchRiskModelStatus();
       setModelStatus(data);
-    } catch (err: any) {
-      setStatusError(err.message || 'Could not fetch risk model status.');
+      setPredictionModelUnavailable(!data.available);
+    } catch (err) {
+      setModelStatus(null);
+      setStatusError(getApiErrorMessage(err));
+      setStatusErrorKind(err instanceof ApiRequestError ? err.kind : null);
     } finally {
       setLoadingStatus(false);
     }
@@ -96,23 +108,33 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
 
   // Run live spatial hazard density query using Phase 5.1 PostGIS endpoint
   const handleQuerySpatialDensity = async () => {
+    if (loadingDensity) return;
+    if (densityValidationError) return;
     setLoadingDensity(true);
     setDensityError(null);
+    setDensityData(null);
     try {
       const data = await fetchHazardDensity(latitude, longitude, radiusMeters);
       setDensityData(data);
-    } catch (err: any) {
-      setDensityError(err.message || 'Spatial density query failed.');
+    } catch (err) {
+      setDensityError(getApiErrorMessage(err));
     } finally {
       setLoadingDensity(false);
     }
   };
 
-  // Attempt prediction (triggers honest 503 while model is uncalibrated)
+  // Submit the supplied road, environmental, and vehicle parameters for inference.
   const handlePredict = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (predictionLock.current || predicting || loadingStatus || isModelUnavailable) return;
+
+    if (inputValidationError) return;
+
+    predictionLock.current = true;
     setPredicting(true);
     setPredictError(null);
+    setPredictErrorKind(null);
+    setPrediction(null);
 
     const payload: RiskPredictionPayload = {
       latitude,
@@ -127,249 +149,262 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
     };
 
     try {
-      await predictAccidentRisk(payload);
-    } catch (err: any) {
-      setPredictError(err.message || 'Prediction request rejected by backend.');
+      const result = await predictAccidentRisk(payload);
+      setPrediction(result);
+      setPredictionModelUnavailable(result.status === 'model_unavailable');
+    } catch (err) {
+      setPredictError(getApiErrorMessage(err));
+      const errorKind = err instanceof ApiRequestError ? err.kind : null;
+      setPredictErrorKind(errorKind);
+      if (errorKind === 'missing_model') {
+        setPredictionModelUnavailable(true);
+      }
     } finally {
+      predictionLock.current = false;
       setPredicting(false);
     }
   };
 
+  const inputValidationError =
+    !Number.isFinite(latitude) || latitude < -90 || latitude > 90
+      ? 'Enter a latitude between -90 and 90 degrees.'
+      : !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+      ? 'Enter a longitude between -180 and 180 degrees.'
+      : !Number.isFinite(speedLimit) || speedLimit < 10 || speedLimit > 160
+      ? 'Enter a speed limit between 10 and 160 km/h.'
+      : vehicleSafetyScore !== null && (!Number.isFinite(vehicleSafetyScore) || vehicleSafetyScore < 0 || vehicleSafetyScore > 100)
+      ? 'Vehicle safety score must be between 0 and 100.'
+      : !Number.isFinite(radiusMeters) || radiusMeters < 100 || radiusMeters > 5000
+      ? 'Search radius must be between 100 and 5,000 m.'
+      : null;
+
+  const isModelUnavailable = predictionModelUnavailable || (modelStatus !== null && !modelStatus.available);
+  const modelStateLabel = statusError
+    ? statusErrorKind === 'backend_unavailable' || statusErrorKind === 'network'
+      ? 'Backend unavailable'
+      : 'Status check failed'
+    : modelStatus && !modelStatus.available
+    ? modelStatus.status === 'TRAINING_DATA_UNAVAILABLE'
+      ? 'Training data unavailable'
+      : 'Model unavailable'
+    : predictionModelUnavailable
+    ? 'Model unavailable'
+    : modelStatus?.available
+    ? 'Model available'
+    : 'Status unknown';
+  const modelStateVariant = statusError
+    ? statusErrorKind === 'backend_unavailable' || statusErrorKind === 'network' ? 'danger' : 'warning'
+    : isModelUnavailable ? 'danger' : 'success';
+  const coordinateValidationError =
+    !Number.isFinite(latitude) || latitude < -90 || latitude > 90
+      ? 'Enter a latitude between -90 and 90 degrees.'
+      : !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+      ? 'Enter a longitude between -180 and 180 degrees.'
+      : null;
+  const densityValidationError = coordinateValidationError
+    || (!Number.isFinite(radiusMeters) || radiusMeters < 100 || radiusMeters > 5000
+      ? 'Search radius must be between 100 and 5,000 m.'
+      : null);
+
+  const predictionErrorTitle = predictErrorKind === 'missing_model'
+    ? 'Model unavailable'
+    : predictErrorKind === 'backend_unavailable' || predictErrorKind === 'network'
+    ? 'Backend unavailable'
+    : 'Prediction request failed';
+
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
+      <header className="ui-card space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-100">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs uppercase font-mono tracking-wider text-indigo-700 font-semibold">
-                Phase 5 Architecture
-              </span>
-              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono font-medium">
-                Accident Risk & Explainability (TreeSHAP)
-              </span>
-            </div>
-            <h1 className="text-xl font-bold text-slate-900 mt-2 flex items-center gap-2">
-              <ShieldAlert className="w-5 h-5 text-indigo-600" />
-              Corridor Accident-Risk Intelligence
+            <h1 className="ui-page-title flex items-center gap-2.5">
+              <ShieldAlert className="w-7 h-7 text-blue-600 shrink-0" />
+              <span>Accident Risk Prediction</span>
             </h1>
-            <p className="text-xs text-slate-600 mt-1 max-w-2xl">
-              Evaluates road-segment crash probability by synthesizing real PostGIS hazard density,
-              corridor geometry, environmental hazards, and explainable feature attributions.
+            <p className="ui-secondary mt-1.5 max-w-2xl">
+              Analyze road and environmental conditions to understand potential accident risk.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={loadStatus}
-              disabled={loadingStatus}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-600 hover:text-indigo-600 hover:border-indigo-300 font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <RotateCcw className={`w-3.5 h-3.5 ${loadingStatus ? 'animate-spin' : ''}`} />
-              Refresh Status
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={loadStatus}
+            disabled={loadingStatus}
+            className="ui-button ui-button-outline"
+          >
+            <RotateCcw className={`w-4 h-4 ${loadingStatus ? 'animate-spin' : ''}`} />
+            <span>{loadingStatus ? 'Checking status' : 'Retry status check'}</span>
+          </button>
         </div>
 
-        {/* Loading Skeleton */}
         {loadingStatus && (
-          <div className="mt-4 p-4 rounded-xl border bg-slate-50 border-slate-200 animate-pulse flex items-center gap-3">
-            <div className="w-5 h-5 rounded-full bg-slate-200 shrink-0" />
-            <div className="space-y-1.5 flex-1">
-              <div className="h-3 w-1/4 bg-slate-200 rounded" />
-              <div className="h-2.5 w-3/4 bg-slate-200 rounded" />
-            </div>
+          <div className="ui-state ui-state-loading flex items-center gap-3" role="status">
+            <div className="h-4 w-4 animate-spin rounded-full border-2 border-blue-600/30 border-t-blue-600" />
+            <span>Checking risk-model status…</span>
           </div>
         )}
 
-        {/* Honest Model Status Diagnostic Banner */}
         {!loadingStatus && (
-          <div className={`mt-4 p-4 rounded-xl border ${
-            modelStatus?.available
-              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
-              : 'bg-slate-50 border-slate-200 text-slate-800'
+          <section aria-live="polite" className={`ui-state flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between ${
+            statusError
+              ? statusErrorKind === 'backend_unavailable' || statusErrorKind === 'network' ? 'ui-state-error' : 'ui-state-loading'
+              : isModelUnavailable ? 'ui-state-error' : 'ui-state-success'
           }`}>
-            <div className="flex items-start gap-3">
-              <div className={`p-2 rounded-lg mt-0.5 ${
-                modelStatus?.available
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-amber-100 text-amber-800'
-              }`}>
-                {modelStatus?.available ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4" />
-                )}
-              </div>
-              <div className="flex-1 space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                    Model State:
-                  </span>
-                  <span className={`text-xs font-mono font-semibold px-2 py-0.5 rounded border ${
-                    modelStatus?.available
-                      ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
-                      : 'text-amber-700 bg-amber-50 border-amber-200'
-                  }`}>
-                    {modelStatus?.status || 'TRAINING_DATA_UNAVAILABLE'}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  {modelStatus?.details ||
-                    'Accident risk prediction model weights are not loaded. Machine learning inference requires authentic calibrated crash data.'}
+            <div className="space-y-2">
+              <StatusBadge
+                status={modelStateLabel}
+                variant={modelStateVariant}
+              />
+              {statusError ? (
+                <p>{statusError}</p>
+              ) : modelStatus?.details ? (
+                <p>{modelStatus.details}</p>
+              ) : !modelStatus?.available ? (
+                <p>Prediction cannot currently be performed because the model or required training data is unavailable.</p>
+              ) : null}
+              {isModelUnavailable && (
+                <p className="font-semibold">
+                  {statusError
+                    ? 'Prediction remains disabled based on the last confirmed model status.'
+                    : 'Prediction is disabled until a status check confirms that the model is available.'}
                 </p>
-                {statusError && (
-                  <div className="text-xs text-rose-600 mt-1 font-mono">
-                    Notice: {statusError}
-                  </div>
-                )}
-                <div className="pt-2 text-[11px] text-slate-500 flex flex-wrap items-center gap-x-4 gap-y-1">
-                  <span>
-                    <strong>Architecture:</strong> {modelStatus?.model_architecture || 'XGBoost + TreeSHAP / Calibrated Logistic Baseline'}
-                  </span>
-                  <span>
-                    <strong>Provenance:</strong> {modelStatus?.dataset_provenance || 'Awaiting verified records'}
-                  </span>
-                  <span>
-                    <strong>Zero Fake Predictions Rule:</strong> Active
-                  </span>
-                </div>
-
-                {/* If authentic evaluation metrics are available, render metrics summary grid */}
-                {modelStatus?.evaluation_metrics && (
-                  <div className="mt-3 pt-3 border-t border-slate-200/80 space-y-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-700 font-mono block">
-                      Authentic Holdout Evaluation Metrics:
-                    </span>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
-                      {typeof modelStatus.evaluation_metrics.roc_auc === 'number' && (
-                        <div className="bg-white/90 p-2 rounded-lg border border-slate-200">
-                          <span className="text-[10px] text-slate-500 block">ROC-AUC</span>
-                          <span className="font-bold text-indigo-700">{modelStatus.evaluation_metrics.roc_auc.toFixed(4)}</span>
-                        </div>
-                      )}
-                      {typeof modelStatus.evaluation_metrics.pr_auc === 'number' && (
-                        <div className="bg-white/90 p-2 rounded-lg border border-slate-200">
-                          <span className="text-[10px] text-slate-500 block">PR-AUC</span>
-                          <span className="font-bold text-indigo-700">{modelStatus.evaluation_metrics.pr_auc.toFixed(4)}</span>
-                        </div>
-                      )}
-                      {typeof modelStatus.evaluation_metrics.brier_score === 'number' && (
-                        <div className="bg-white/90 p-2 rounded-lg border border-slate-200">
-                          <span className="text-[10px] text-slate-500 block">Brier Score</span>
-                          <span className="font-bold text-slate-800">{modelStatus.evaluation_metrics.brier_score.toFixed(4)}</span>
-                        </div>
-                      )}
-                      {typeof modelStatus.evaluation_metrics.accuracy === 'number' && (
-                        <div className="bg-white/90 p-2 rounded-lg border border-slate-200">
-                          <span className="text-[10px] text-slate-500 block">Accuracy</span>
-                          <span className="font-bold text-emerald-700">{(modelStatus.evaluation_metrics.accuracy * 100).toFixed(1)}%</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
+              )}
             </div>
-          </div>
-        )}
-      </div>
 
-      {/* Main Grid: Corridor Form (Left) & Live Spatial Density / Pipeline Spec (Right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Corridor Parameter Input Form (5 cols) */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-5">
-          <div className="border-b border-slate-100 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            {modelStatus && (
+              <details className="shrink-0 text-sm">
+                <summary className="cursor-pointer font-semibold text-slate-700">Model details</summary>
+                <dl className="mt-3 grid grid-cols-1 gap-2 text-slate-600 sm:grid-cols-2">
+                  {modelStatus.model_architecture && <div><dt className="font-semibold">Architecture</dt><dd>{modelStatus.model_architecture}</dd></div>}
+                  {modelStatus.dataset_provenance && <div><dt className="font-semibold">Dataset provenance</dt><dd>{modelStatus.dataset_provenance}</dd></div>}
+                  {modelStatus.model_version && <div><dt className="font-semibold">Model version</dt><dd>{modelStatus.model_version}</dd></div>}
+                  {modelStatus.training_date && <div><dt className="font-semibold">Training date</dt><dd>{modelStatus.training_date}</dd></div>}
+                  {modelStatus.missing_dependencies.length > 0 && (
+                    <div className="sm:col-span-2"><dt className="font-semibold">Missing dependencies</dt><dd>{modelStatus.missing_dependencies.join(', ')}</dd></div>
+                  )}
+                </dl>
+                {modelStatus.evaluation_metrics && Object.keys(modelStatus.evaluation_metrics).length > 0 && (
+                  <div className="mt-3 border-t border-slate-200 pt-3">
+                    <p className="font-semibold text-slate-700">Holdout evaluation metrics reported by the API</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {Object.entries(modelStatus.evaluation_metrics).map(([name, value]) => (
+                        typeof value === 'number' && (
+                          <span key={name} className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                            <span className="font-medium">{name.replace(/_/g, ' ')}: </span>
+                            {name === 'accuracy' ? `${(value * 100).toFixed(1)}%` : value.toFixed(4)}
+                          </span>
+                        )
+                      ))}
+                    </div>
+                    <p className="ui-secondary mt-2">These are model evaluation metrics, not real-world accident statistics.</p>
+                  </div>
+                )}
+              </details>
+            )}
+          </section>
+        )}
+      </header>
+
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <section className="xl:col-span-6 ui-card space-y-5">
+          <div className="border-b border-slate-200 pb-4 space-y-3">
             <div>
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-sky-600" />
-                Corridor Parameter Specifications
+              <h2 className="ui-section-title flex items-center gap-2">
+                <MapPin className="w-5 h-5 text-blue-600" />
+                <span>1. Risk prediction inputs</span>
               </h2>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Configure road segment attributes to probe hazard density and test prediction pipeline.
+              <p className="ui-secondary mt-1">
+                Enter road, environment, and vehicle conditions. Required values are marked with *.
               </p>
             </div>
 
-            {/* Quick Corridor Presets */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[10px] text-slate-400 font-medium">Presets:</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="ui-secondary">Location presets:</span>
               <button
                 type="button"
                 onClick={() => { setLatitude(12.9716); setLongitude(77.5946); }}
-                className="text-[10px] px-2 py-0.5 rounded bg-slate-50 border border-slate-200 hover:bg-slate-100 text-slate-700 font-medium cursor-pointer transition-colors"
+                className="ui-button ui-button-outline"
               >
                 Central
               </button>
               <button
                 type="button"
                 onClick={() => { setLatitude(12.9345); setLongitude(77.6265); }}
-                className="text-[10px] px-2 py-0.5 rounded bg-slate-50 border border-slate-200 hover:bg-slate-100 text-slate-700 font-medium cursor-pointer transition-colors"
+                className="ui-button ui-button-outline"
               >
                 Koramangala
               </button>
               <button
                 type="button"
                 onClick={() => { setLatitude(12.9996); setLongitude(77.5710); }}
-                className="text-[10px] px-2 py-0.5 rounded bg-slate-50 border border-slate-200 hover:bg-slate-100 text-slate-700 font-medium cursor-pointer transition-colors"
+                className="ui-button ui-button-outline"
               >
                 Malleshwaram
               </button>
             </div>
           </div>
 
-          <form onSubmit={handlePredict} className="space-y-4">
+          <form onSubmit={handlePredict} className="space-y-5">
             {/* Coordinates */}
+            <section className="space-y-3">
+              <h3 className="ui-card-title">Road information</h3>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label htmlFor="risk-lat" className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Latitude
+                <label htmlFor="risk-lat" className="ui-label">
+                  Latitude (°) <span className="text-rose-600">*</span>
                 </label>
                 <input
                   id="risk-lat"
                   type="number"
                   step="any"
-                  value={latitude}
-                  onChange={(e) => setLatitude(parseFloat(e.target.value) || 0)}
-                  className={`w-full text-xs font-mono px-3 py-2 border rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none ${
-                    latitude < -90 || latitude > 90 ? 'border-rose-400 bg-rose-50/30' : 'border-slate-200'
-                  }`}
+                  min="-90"
+                  max="90"
+                  value={Number.isFinite(latitude) ? latitude : ''}
+                  onChange={(e) => setLatitude(e.target.value === '' ? Number.NaN : parseFloat(e.target.value))}
+                  placeholder="e.g. 12.9716"
+                  aria-invalid={!Number.isFinite(latitude) || latitude < -90 || latitude > 90}
+                  className={`ui-control font-mono ${!Number.isFinite(latitude) || latitude < -90 || latitude > 90 ? 'border-rose-400 bg-rose-50/30' : ''}`}
                   required
                 />
-                {(latitude < -90 || latitude > 90) && (
-                  <span className="text-[10px] text-rose-600 block mt-0.5">Bounds: [-90, 90]°N</span>
+                {(!Number.isFinite(latitude) || latitude < -90 || latitude > 90) && (
+                  <span className="ui-secondary mt-1 block text-rose-700">Allowed range: -90° to 90°</span>
                 )}
               </div>
               <div>
-                <label htmlFor="risk-lon" className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Longitude
+                <label htmlFor="risk-lon" className="ui-label">
+                  Longitude (°) <span className="text-rose-600">*</span>
                 </label>
                 <input
                   id="risk-lon"
                   type="number"
                   step="any"
-                  value={longitude}
-                  onChange={(e) => setLongitude(parseFloat(e.target.value) || 0)}
-                  className={`w-full text-xs font-mono px-3 py-2 border rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none ${
-                    longitude < -180 || longitude > 180 ? 'border-rose-400 bg-rose-50/30' : 'border-slate-200'
-                  }`}
+                  min="-180"
+                  max="180"
+                  value={Number.isFinite(longitude) ? longitude : ''}
+                  onChange={(e) => setLongitude(e.target.value === '' ? Number.NaN : parseFloat(e.target.value))}
+                  placeholder="e.g. 77.5946"
+                  aria-invalid={!Number.isFinite(longitude) || longitude < -180 || longitude > 180}
+                  className={`ui-control font-mono ${!Number.isFinite(longitude) || longitude < -180 || longitude > 180 ? 'border-rose-400 bg-rose-50/30' : ''}`}
                   required
                 />
-                {(longitude < -180 || longitude > 180) && (
-                  <span className="text-[10px] text-rose-600 block mt-0.5">Bounds: [-180, 180]°E</span>
+                {(!Number.isFinite(longitude) || longitude < -180 || longitude > 180) && (
+                  <span className="ui-secondary mt-1 block text-rose-700">Allowed range: -180° to 180°</span>
                 )}
               </div>
             </div>
 
-            {/* Road Classification & Speed Limit */}
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Road Category
+                <label htmlFor="risk-road-class" className="ui-label">
+                  Road category <span className="text-rose-600">*</span>
                 </label>
                 <select
+                  id="risk-road-class"
                   value={roadClass}
                   onChange={(e) => setRoadClass(e.target.value)}
-                  className="w-full text-xs px-2.5 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white"
+                  className="ui-control"
+                  required
                 >
                   <option value="urban_arterial">Urban Arterial</option>
                   <option value="national_highway">National Highway</option>
@@ -381,35 +416,67 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Speed Limit (km/h)
+                <label htmlFor="risk-speed-limit" className="ui-label">
+                  Speed limit (km/h) <span className="text-rose-600">*</span>
                 </label>
                 <input
+                  id="risk-speed-limit"
                   type="number"
                   min="10"
                   max="160"
-                  value={speedLimit}
-                  onChange={(e) => setSpeedLimit(parseInt(e.target.value) || 50)}
-                  className={`w-full text-xs font-mono px-3 py-2 border rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none ${
-                    speedLimit < 10 || speedLimit > 160 ? 'border-rose-400 bg-rose-50/30' : 'border-slate-200'
+                  step="1"
+                  value={Number.isFinite(speedLimit) ? speedLimit : ''}
+                  onChange={(e) => setSpeedLimit(e.target.value === '' ? Number.NaN : parseInt(e.target.value, 10))}
+                  placeholder="10–160"
+                  aria-invalid={!Number.isFinite(speedLimit) || speedLimit < 10 || speedLimit > 160}
+                  className={`ui-control font-mono ${
+                    !Number.isFinite(speedLimit) || speedLimit < 10 || speedLimit > 160 ? 'border-rose-400 bg-rose-50/30' : 'border-slate-200'
                   }`}
+                  required
                 />
-                {(speedLimit < 10 || speedLimit > 160) && (
-                  <span className="text-[10px] text-rose-600 block mt-0.5">Range: 10–160 km/h</span>
+                {(!Number.isFinite(speedLimit) || speedLimit < 10 || speedLimit > 160) && (
+                  <span className="ui-secondary mt-1 block text-rose-700">Allowed range: 10–160 km/h</span>
                 )}
               </div>
             </div>
+            </section>
 
-            {/* Environmental Conditions */}
-            <div className="grid grid-cols-3 gap-2">
+            <section className="space-y-3 border-t border-slate-200 pt-4">
+              <h3 className="ui-card-title">Traffic and hazard information</h3>
               <div>
-                <label className="block text-[10px] font-semibold text-slate-700 mb-1">
-                  Surface
+              <label htmlFor="risk-search-radius" className="ui-label">Nearby hazard search radius (m) <span className="text-rose-600">*</span></label>
+              <div className="flex items-center gap-3">
+                <input
+                  id="risk-search-radius"
+                  type="range"
+                  min="100"
+                  max="5000"
+                  step="100"
+                  value={radiusMeters}
+                  onChange={(e) => setRadiusMeters(parseInt(e.target.value))}
+                  className="w-full accent-blue-600 cursor-pointer"
+                  aria-label="Nearby hazard search radius in meters"
+                />
+                <span className="min-w-24 text-right font-mono text-sm font-semibold text-slate-800">
+                  {radiusMeters.toLocaleString()} m
+                </span>
+              </div>
+              </div>
+            </section>
+
+            <section className="space-y-3 border-t border-slate-200 pt-4">
+              <h3 className="ui-card-title">Environmental conditions</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label htmlFor="risk-surface" className="ui-label">
+                  Road surface <span className="text-rose-600">*</span>
                 </label>
                 <select
+                  id="risk-surface"
                   value={surface}
                   onChange={(e) => setSurface(e.target.value)}
-                  className="w-full text-[11px] px-2 py-1.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white"
+                  className="ui-control"
+                  required
                 >
                   <option value="dry">Dry</option>
                   <option value="wet">Wet</option>
@@ -420,13 +487,15 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-[10px] font-semibold text-slate-700 mb-1">
-                  Lighting
+                <label htmlFor="risk-lighting" className="ui-label">
+                  Lighting <span className="text-rose-600">*</span>
                 </label>
                 <select
+                  id="risk-lighting"
                   value={lighting}
                   onChange={(e) => setLighting(e.target.value)}
-                  className="w-full text-[11px] px-2 py-1.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white"
+                  className="ui-control"
+                  required
                 >
                   <option value="daylight">Daylight</option>
                   <option value="dawn_dusk">Dawn/Dusk</option>
@@ -436,13 +505,15 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-[10px] font-semibold text-slate-700 mb-1">
-                  Weather
+                <label htmlFor="risk-weather" className="ui-label">
+                  Weather <span className="text-rose-600">*</span>
                 </label>
                 <select
+                  id="risk-weather"
                   value={weather}
                   onChange={(e) => setWeather(e.target.value)}
-                  className="w-full text-[11px] px-2 py-1.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white"
+                  className="ui-control"
+                  required
                 >
                   <option value="clear">Clear</option>
                   <option value="rain">Rain</option>
@@ -451,99 +522,91 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
                   <option value="heavy_wind">Wind</option>
                 </select>
               </div>
-            </div>
-
-            {/* Radius for PostGIS Density */}
-            <div>
-              <div className="flex justify-between items-center mb-1">
-                <label className="text-[11px] font-semibold text-slate-700">
-                  Spatial Density Radius
-                </label>
-                <span className="text-[11px] font-mono font-medium text-sky-700">
-                  {radiusMeters} m ({ (radiusMeters / 1000).toFixed(1) } km)
-                </span>
               </div>
-              <input
-                type="range"
-                min="100"
-                max="5000"
-                step="100"
-                value={radiusMeters}
-                onChange={(e) => setRadiusMeters(parseInt(e.target.value))}
-                className="w-full accent-indigo-600"
-              />
-            </div>
+            </section>
 
-            {/* Vehicle Mechanical Safety Profile (Phase 4 Integration) */}
-            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/90 space-y-1.5">
+            {/* Vehicle Mechanical Safety Profile */}
+            <section className="space-y-3 border-t border-slate-200 pt-4">
+            <h3 className="ui-card-title">Vehicle safety information</h3>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
               <div className="flex justify-between items-center">
-                <label className="text-[11px] font-semibold text-slate-700 flex items-center gap-1.5">
-                  <Gauge className="w-3.5 h-3.5 text-sky-600" />
-                  Vehicle Safety Profile (Phase 4)
+                <label htmlFor="risk-vehicle-score" className="ui-label flex items-center gap-1.5">
+                  <Gauge className="w-4 h-4 text-blue-600" />
+                  Vehicle safety score (0–100)
                 </label>
-                <span className="text-[10px] font-mono font-bold text-sky-800 bg-sky-50 px-2 py-0.5 rounded border border-sky-200">
-                  {vehicleSafetyScore !== null ? `${vehicleSafetyScore.toFixed(1)} / 100` : 'Default Baseline'}
+                <span className="ui-secondary">
+                  {vehicleSafetyScore !== null ? `${vehicleSafetyScore.toFixed(1)} / 100` : 'Optional'}
                 </span>
               </div>
               <div className="flex items-center gap-2">
                 <input
+                  id="risk-vehicle-score"
                   type="number"
                   min="0"
                   max="100"
                   step="0.5"
-                  placeholder="Optional score from Vehicle Assessment"
+                  placeholder="Optional score from Vehicle Safety Assessment"
                   value={vehicleSafetyScore !== null ? vehicleSafetyScore : ''}
                   onChange={(e) => setVehicleSafetyScore(e.target.value === '' ? null : parseFloat(e.target.value))}
-                  className="w-full text-xs font-mono px-3 py-1.5 border border-slate-200 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white"
+                  aria-invalid={vehicleSafetyScore !== null && (vehicleSafetyScore < 0 || vehicleSafetyScore > 100)}
+                  className="ui-control font-mono"
                 />
                 {vehicleSafetyScore !== null && (
                   <button
                     type="button"
                     onClick={() => setVehicleSafetyScore(null)}
-                    className="px-2.5 py-1.5 text-xs text-slate-500 hover:text-slate-800 border border-slate-200 rounded-lg bg-white cursor-pointer"
+                    className="ui-button ui-button-outline"
                     title="Clear vehicle score"
                   >
                     Reset
                   </button>
                 )}
               </div>
-              <p className="text-[10px] text-slate-500">
-                Integrates tyre wear and brake pad health from the Vehicle Safety module into risk evaluation.
+              <p className="ui-secondary">
+                Optional input from a completed Vehicle Safety Assessment. Leave blank when unavailable.
               </p>
             </div>
+            </section>
 
-            {/* Action Buttons */}
-            <div className="pt-2 flex flex-col sm:flex-row gap-2">
-              <button
-                type="button"
-                onClick={handleQuerySpatialDensity}
-                disabled={loadingDensity}
-                className="flex-1 px-3 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <Activity className={`w-3.5 h-3.5 text-sky-600 ${loadingDensity ? 'animate-spin' : ''}`} />
-                Probe Hazard Density
-              </button>
+            {inputValidationError && (
+              <div role="alert" className="ui-state ui-state-error">
+                <p className="font-semibold">Invalid input</p>
+                <p className="mt-1">{inputValidationError}</p>
+              </div>
+            )}
 
+            <div className="pt-1">
               <button
                 type="submit"
-                disabled={predicting}
-                className="flex-1 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                disabled={predicting || loadingStatus || isModelUnavailable || Boolean(inputValidationError)}
+                aria-busy={predicting}
+                className="ui-button ui-button-primary w-full"
               >
-                <Sparkles className="w-3.5 h-3.5 text-indigo-200" />
-                {predicting ? 'Evaluating...' : 'Request Prediction'}
+                {predicting ? (
+                  <>
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+                    <span>Analyzing conditions…</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    <span>{isModelUnavailable ? 'Prediction unavailable' : 'Predict accident risk'}</span>
+                  </>
+                )}
               </button>
             </div>
 
             {/* Cross-Workflow Navigation Actions */}
             {(onNavigateToEmergency || onNavigateToMap) && (
-              <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row gap-2">
+              <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row gap-2.5">
                 {onNavigateToMap && (
                   <button
                     type="button"
                     onClick={() => onNavigateToMap(latitude, longitude)}
-                    className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    disabled={Boolean(coordinateValidationError)}
+                    className="ui-button ui-button-outline flex-1"
                   >
-                    <MapPin className="w-3.5 h-3.5 text-sky-600" />
+                    <MapPin className="w-4 h-4 text-sky-600" />
                     <span>View on Map</span>
                   </button>
                 )}
@@ -551,100 +614,242 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigateToEmergency(latitude, longitude)}
-                    className="flex-1 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    disabled={Boolean(coordinateValidationError)}
+                    className="ui-button ui-button-outline flex-1"
                   >
-                    <Ambulance className="w-3.5 h-3.5 text-rose-600" />
+                    <Ambulance className="w-4 h-4 text-rose-600" />
                     <span>Locate Hospitals</span>
                   </button>
                 )}
               </div>
             )}
 
-            {/* Prediction Error Alert */}
-            {predictError && (
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-1">
-                <div className="font-bold flex items-center gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                  Inference Guard Active
+          </form>
+        </section>
+
+        <div className="xl:col-span-6 space-y-6">
+          <section aria-live="polite" className="ui-card space-y-4">
+            <h2 className="ui-section-title">2. Prediction result</h2>
+            {predicting ? (
+              <div className="ui-state ui-state-loading flex items-center gap-3" role="status">
+                <div className="h-4 w-4 animate-spin rounded-full border-2 border-blue-600/30 border-t-blue-600" />
+                <span>Waiting for the prediction service…</span>
+              </div>
+            ) : prediction?.status === 'success' ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="ui-state">
+                    <p className="ui-secondary">Risk score</p>
+                    {prediction.risk_score !== null ? (
+                      <p className="mt-1 font-mono text-3xl font-bold text-slate-900">
+                        {prediction.risk_score.toFixed(1)}
+                        <span className="ml-1 text-base font-semibold text-slate-500">/ 100</span>
+                      </p>
+                    ) : (
+                      <p className="mt-1 font-semibold text-slate-700">No score was returned.</p>
+                    )}
+                  </div>
+                  <div className="ui-state flex flex-col items-start justify-center gap-2">
+                    <p className="ui-secondary">Risk category</p>
+                    <StatusBadge
+                      status={prediction.risk_tier}
+                      variant={prediction.risk_tier === 'Low' ? 'success' : prediction.risk_tier === 'Medium' ? 'info' : prediction.risk_tier === 'High' ? 'warning' : prediction.risk_tier === 'Critical' ? 'danger' : 'neutral'}
+                    />
+                  </div>
                 </div>
-                <p className="text-[11px] text-rose-700 leading-relaxed">
-                  {predictError}
+
+                {prediction.risk_score_interpretation && (
+                  <div className="ui-state ui-state-success">
+                    <p className="font-semibold">Prediction explanation</p>
+                    <p className="mt-1">{prediction.risk_score_interpretation}</p>
+                  </div>
+                )}
+
+                <details className="ui-state">
+                  <summary className="cursor-pointer font-semibold text-slate-800">Prediction metadata</summary>
+                  <dl className="mt-3 grid grid-cols-1 gap-3 text-sm text-slate-600 sm:grid-cols-2">
+                    <div><dt className="font-semibold text-slate-800">Prediction ID</dt><dd className="break-all">{prediction.prediction_id}</dd></div>
+                    <div><dt className="font-semibold text-slate-800">Model version</dt><dd>{prediction.model_version}</dd></div>
+                    <div>
+                      <dt className="font-semibold text-slate-800">Evaluated</dt>
+                      <dd>{new Date(prediction.evaluated_at).toLocaleString()}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-semibold text-slate-800">Corridor coordinates</dt>
+                      <dd>{prediction.corridor_coordinates.latitude}, {prediction.corridor_coordinates.longitude}</dd>
+                    </div>
+                  </dl>
+                  {Object.keys(prediction.features_used).length > 0 && (
+                    <div className="mt-3 border-t border-slate-200 pt-3">
+                      <p className="font-semibold text-slate-800">Features used</p>
+                      <dl className="mt-2 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+                        {Object.entries(prediction.features_used).map(([name, value]) => (
+                          <div key={name} className="break-words">
+                            <dt className="font-medium text-slate-700">{name.replace(/_/g, ' ')}</dt>
+                            <dd className="text-slate-600">{typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value)}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  )}
+                </details>
+              </div>
+            ) : prediction?.status === 'model_unavailable' ? (
+              <div className="ui-state ui-state-error space-y-2">
+                <StatusBadge status="Model unavailable" variant="danger" />
+                <p className="font-semibold">The service did not perform a prediction.</p>
+                {prediction.risk_score_interpretation && <p>{prediction.risk_score_interpretation}</p>}
+              </div>
+            ) : predictError ? (
+              <div role="alert" className="ui-state ui-state-error space-y-2">
+                <p className="flex items-center gap-2 font-semibold">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  {predictionErrorTitle}
                 </p>
-                <p className="text-[10px] text-rose-500 italic">
-                  Note: The system rejects producing arbitrary numbers when genuine model weights are not loaded.
-                </p>
+                <p>{predictError}</p>
+              </div>
+            ) : (
+              <div className="ui-state ui-state-empty">
+                <p className="font-semibold text-slate-800">No prediction has been generated</p>
+                <p className="ui-secondary mt-1">Submit valid conditions to display a result returned by the prediction service.</p>
               </div>
             )}
-          </form>
-        </div>
+          </section>
 
-        {/* Right Column: Live Spatial Density & Dataset Pipeline Spec (7 cols) */}
-        <div className="lg:col-span-7 space-y-6">
-          {/* Phase 5.1 Real Hazard Density Output */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <section className="ui-card space-y-4">
+            <h2 className="ui-section-title">3. Risk explanation</h2>
+            {prediction?.status === 'success' ? (
+              <>
+                <p className="ui-secondary">
+                  Model attributions describe how features influenced this output; they do not prove causation.
+                </p>
+                {prediction.feature_contributions.length > 0 ? (
+                  <ul className="grid grid-cols-1 gap-3">
+                    {prediction.feature_contributions.map((factor, index) => (
+                      <li key={`${factor.feature_name}-${index}`} className="ui-state">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <h3 className="ui-card-title">{factor.feature_name}</h3>
+                          <StatusBadge
+                            status={factor.direction === 'increases_risk' ? 'Increases risk' : 'Decreases risk'}
+                            variant={factor.direction === 'increases_risk' ? 'warning' : 'success'}
+                          />
+                        </div>
+                        {factor.description && <p className="ui-body mt-2">{factor.description}</p>}
+                        <details className="mt-2 text-sm text-slate-600">
+                          <summary className="cursor-pointer font-medium">Model contribution details</summary>
+                          <dl className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <div><dt className="font-semibold">Attribution value</dt><dd className="font-mono">{factor.attribution_value.toFixed(3)}</dd></div>
+                            <div>
+                              <dt className="font-semibold">Feature value</dt>
+                              <dd className="break-words">{typeof factor.feature_value === 'object' && factor.feature_value !== null ? JSON.stringify(factor.feature_value) : String(factor.feature_value)}</dd>
+                            </div>
+                          </dl>
+                        </details>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="ui-state ui-state-empty">No contributing factors were returned.</div>
+                )}
+
+                {prediction.actionable_recommendations.length > 0 && (
+                  <div className="ui-state ui-state-loading">
+                    <h3 className="ui-card-title">Recommendations</h3>
+                    <ul className="mt-2 list-disc space-y-2 pl-5">
+                      {prediction.actionable_recommendations.map((recommendation, index) => (
+                        <li key={`${index}-${recommendation}`}>{recommendation}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {prediction.disclaimer && <p className="ui-secondary border-t border-slate-200 pt-3">{prediction.disclaimer}</p>}
+              </>
+            ) : (
+              <div className="ui-state ui-state-empty">
+                Risk explanations and recommendations appear only when the API returns a successful prediction.
+              </div>
+            )}
+          </section>
+
+          <section className="ui-card space-y-4">
+            <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-emerald-600" />
-                  Live Spatial Hazard Density Probe
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Real PostGIS / Haversine spatial aggregation from Phase 5.1 engine.
+                <h2 className="ui-section-title flex items-center gap-2">
+                  <Activity className="w-5 h-5 text-blue-600" />
+                  <span>4. Nearby hazard density</span>
+                </h2>
+                <p className="ui-secondary mt-1">
+                  Independent query of reported hazards around the selected coordinates, separate from the prediction result.
                 </p>
               </div>
-              {densityData && (
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  Engine: {densityData.spatial_engine}
-                </span>
-              )}
+              <button
+                type="button"
+                onClick={handleQuerySpatialDensity}
+                disabled={loadingDensity || Boolean(densityValidationError)}
+                className="ui-button ui-button-outline shrink-0"
+              >
+                <Activity className={`h-4 w-4 ${loadingDensity ? 'animate-spin' : ''}`} />
+                <span>{loadingDensity ? 'Checking density' : 'Check nearby density'}</span>
+              </button>
             </div>
 
             {densityError && (
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                Spatial query failed: {densityError}
+              <div role="alert" className="ui-state ui-state-error">
+                <p className="font-semibold">Hazard-density request failed</p>
+                <p className="mt-1">{densityError}</p>
               </div>
             )}
 
-            {densityData ? (
+            {loadingDensity ? (
+              <div className="ui-state ui-state-loading flex items-center gap-3" role="status">
+                <div className="h-4 w-4 animate-spin rounded-full border-2 border-blue-600/30 border-t-blue-600" />
+                <span>Querying reported hazards…</span>
+              </div>
+            ) : densityData ? (
               <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge status={`Spatial engine: ${densityData.spatial_engine}`} variant="info" />
+                  <span className="ui-secondary">
+                    {densityData.radius_meters.toLocaleString()} m radius · {densityData.center_latitude}, {densityData.center_longitude}
+                  </span>
+                </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80">
-                    <div className="text-[10px] text-slate-500 uppercase font-mono">Nearby Hazards</div>
-                    <div className="text-xl font-bold text-slate-900 mt-1 font-mono">
+                  <div className="ui-state">
+                    <div className="ui-secondary">Nearby hazards</div>
+                    <div className="text-2xl font-bold text-slate-900 mt-1 font-mono">
                       {densityData.total_hazards}
                     </div>
                   </div>
 
-                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80">
-                    <div className="text-[10px] text-slate-500 uppercase font-mono">Hazard Density</div>
-                    <div className="text-xl font-bold text-indigo-700 mt-1 font-mono">
-                      {densityData.density_per_sqkm}
-                      <span className="text-[10px] text-slate-500 font-sans ml-1">/ km²</span>
+                  <div className="ui-state">
+                    <div className="ui-secondary">Hazards per km²</div>
+                    <div className="text-2xl font-bold text-blue-600 mt-1 font-mono">
+                      {densityData.density_per_sqkm.toFixed(2)}
                     </div>
                   </div>
 
-                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80">
-                    <div className="text-[10px] text-slate-500 uppercase font-mono">Critical / High</div>
-                    <div className="text-xl font-bold text-rose-700 mt-1 font-mono">
+                  <div className="ui-state">
+                    <div className="ui-secondary">Critical / high</div>
+                    <div className="text-2xl font-bold text-rose-700 mt-1 font-mono">
                       {densityData.critical_and_high_count}
                     </div>
                   </div>
 
-                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80">
-                    <div className="text-[10px] text-slate-500 uppercase font-mono">Search Area</div>
-                    <div className="text-xl font-bold text-slate-800 mt-1 font-mono">
-                      {densityData.area_sqkm}
-                      <span className="text-[10px] text-slate-500 font-sans ml-1">km²</span>
+                  <div className="ui-state">
+                    <div className="ui-secondary">Search area (km²)</div>
+                    <div className="text-2xl font-bold text-slate-800 mt-1 font-mono">
+                      {densityData.area_sqkm.toFixed(2)}
                     </div>
                   </div>
                 </div>
 
                 {/* Breakdown by Type & Severity */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 bg-slate-50/60 rounded-xl border border-slate-200/80">
-                    <div className="font-semibold text-slate-700 mb-2">Breakdown by Type:</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="ui-state">
+                    <h3 className="ui-card-title mb-2">By hazard type</h3>
                     {Object.keys(densityData.by_type).length > 0 ? (
-                      <div className="space-y-1 font-mono text-[11px]">
+                      <div className="space-y-2">
                         {Object.entries(densityData.by_type).map(([k, v]) => (
                           <div key={k} className="flex justify-between text-slate-600">
                             <span className="capitalize">{k}:</span>
@@ -653,14 +858,14 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
                         ))}
                       </div>
                     ) : (
-                      <span className="text-slate-400 italic text-[11px]">No hazards in radius</span>
+                      <span className="ui-secondary">No hazard types were returned.</span>
                     )}
                   </div>
 
-                  <div className="p-3 bg-slate-50/60 rounded-xl border border-slate-200/80">
-                    <div className="font-semibold text-slate-700 mb-2">Breakdown by Severity:</div>
+                  <div className="ui-state">
+                    <h3 className="ui-card-title mb-2">By severity</h3>
                     {Object.keys(densityData.by_severity).length > 0 ? (
-                      <div className="space-y-1 font-mono text-[11px]">
+                      <div className="space-y-2">
                         {Object.entries(densityData.by_severity).map(([k, v]) => (
                           <div key={k} className="flex justify-between text-slate-600">
                             <span className="capitalize">{k}:</span>
@@ -669,43 +874,34 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
                         ))}
                       </div>
                     ) : (
-                      <span className="text-slate-400 italic text-[11px]">No hazards in radius</span>
+                      <span className="ui-secondary">No severity breakdown was returned.</span>
                     )}
                   </div>
                 </div>
+                {(densityData.hazards_with_missing_geometry_count > 0 || densityData.advisory_notes.length > 0) && (
+                  <div className="ui-state ui-state-loading space-y-2">
+                    {densityData.hazards_with_missing_geometry_count > 0 && (
+                      <p>{densityData.hazards_with_missing_geometry_count} reported hazards had no usable coordinates.</p>
+                    )}
+                    {densityData.advisory_notes.length > 0 && (
+                      <ul className="list-disc space-y-1 pl-5">
+                        {densityData.advisory_notes.map((note, index) => <li key={`${index}-${note}`}>{note}</li>)}
+                      </ul>
+                    )}
+                  </div>
+                )}
               </div>
-            ) : (
-              <div className="p-6 text-center border border-dashed border-slate-200 rounded-xl text-slate-500 text-xs space-y-1">
-                <MapPin className="w-6 h-6 text-slate-400 mx-auto" />
-                <p>Click "Probe Hazard Density" to query real stored road hazards within {radiusMeters}m.</p>
+            ) : densityError ? null : (
+              <div className="ui-state ui-state-empty">
+                <p className="font-semibold text-slate-800">No density query yet</p>
+                <p className="ui-secondary mt-1">
+                  Select valid coordinates and check nearby density to retrieve stored hazard information.
+                </p>
+                {coordinateValidationError && <p className="mt-2 text-sm text-rose-700">{coordinateValidationError}</p>}
               </div>
             )}
-          </div>
+          </section>
 
-          {/* Dataset Ingestion & Validation Specification Card */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <FileCode className="w-4 h-4 text-indigo-600" />
-                ML Pipeline Data Specification
-              </h3>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-                Phase 5.2 Schema
-              </span>
-            </div>
-
-            <p className="text-xs text-slate-600 leading-relaxed">
-              To train a genuine, non-synthetic XGBoost model, the pipeline requires historical corridor
-              observations with confirmed collision outcomes.
-            </p>
-
-            <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 font-mono text-[11px] text-slate-700 space-y-1">
-              <div><strong>Target Label:</strong> target_high_accident_risk (binary 0 or 1)</div>
-              <div><strong>Prediction Unit:</strong> Road corridor segment within specified time window</div>
-              <div><strong>Leakage Safeguards:</strong> Location-aware & time-based holdout splitting</div>
-              <div><strong>Explainability Engine:</strong> TreeSHAP (direction, attribution, base value)</div>
-            </div>
-          </div>
         </div>
       </div>
     </div>

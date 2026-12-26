@@ -1,23 +1,31 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  UploadCloud,
-  Cpu,
-  Sliders,
-  CheckCircle2,
   AlertTriangle,
-  Info,
-  Clock,
-  ChevronRight,
-  ShieldAlert,
+  Camera,
+  CheckCircle2,
+  Cpu,
   FileText,
-  Eye,
+  ImageIcon,
+  Loader2,
+  RefreshCw,
+  ShieldAlert,
+  SlidersHorizontal,
+  UploadCloud,
+  X,
 } from 'lucide-react';
 import {
+  DamageDetectionItem,
   DamageDetectionResponse,
   DamageModelStatusResponse,
-  DamageDetectionItem,
 } from '../../types';
-import { fetchDamageModelStatus, detectRoadDamage, getHazardImageUrl } from '../../services/api';
+import {
+  ApiRequestError,
+  detectRoadDamage,
+  fetchDamageModelStatus,
+  getApiErrorMessage,
+  getHazardImageUrl,
+} from '../../services/api';
+import { StatusBadge } from '../common/StatusBadge';
 
 interface DamageDetectionViewProps {
   onPrefillHazard?: (data: {
@@ -29,71 +37,112 @@ interface DamageDetectionViewProps {
   }) => void;
 }
 
+const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+
 export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPrefillHazard }) => {
   const [modelStatus, setModelStatus] = useState<DamageModelStatusResponse | null>(null);
-  const [loadingStatus, setLoadingStatus] = useState<boolean>(true);
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [modelStatusError, setModelStatusError] = useState<string | null>(null);
+  const [inferenceUnavailableMessage, setInferenceUnavailableMessage] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [confidenceThreshold, setConfidenceThreshold] = useState<number>(0.25);
-  const [analyzing, setAnalyzing] = useState<boolean>(false);
+  const [confidenceThreshold, setConfidenceThreshold] = useState(0.25);
+  const [analyzing, setAnalyzing] = useState(false);
   const [result, setResult] = useState<DamageDetectionResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'annotated' | 'original'>('annotated');
+  const [dragActive, setDragActive] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const isMountedRef = useRef(false);
+  const statusRequestIdRef = useRef(0);
 
-  // Load model diagnostics on mount
-  useEffect(() => {
-    let isMounted = true;
-    async function loadStatus() {
-      try {
-        const data = await fetchDamageModelStatus();
-        if (isMounted) setModelStatus(data);
-      } catch (err: any) {
-        console.warn('Could not load model status:', err);
-      } finally {
-        if (isMounted) setLoadingStatus(false);
+  const loadModelStatus = useCallback(async () => {
+    const requestId = ++statusRequestIdRef.current;
+    setLoadingStatus(true);
+    setModelStatus(null);
+    setModelStatusError(null);
+
+    try {
+      const data = await fetchDamageModelStatus();
+      if (!isMountedRef.current || requestId !== statusRequestIdRef.current) return;
+      setModelStatus(data);
+      setInferenceUnavailableMessage(null);
+    } catch (error: unknown) {
+      if (!isMountedRef.current || requestId !== statusRequestIdRef.current) return;
+      setModelStatusError(getApiErrorMessage(error));
+    } finally {
+      if (isMountedRef.current && requestId === statusRequestIdRef.current) {
+        setLoadingStatus(false);
       }
     }
-    loadStatus();
-    return () => {
-      isMounted = false;
-    };
   }, []);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    void loadModelStatus();
+    return () => {
+      isMountedRef.current = false;
+      statusRequestIdRef.current += 1;
+    };
+  }, [loadModelStatus]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
   const validateAndSetImage = (file: File) => {
-    const allowed = ['image/jpeg', 'image/png', 'image/webp'];
-    if (!allowed.includes(file.type)) {
-      setErrorMsg('Invalid file format. Please upload a JPEG, PNG, or WebP image.');
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      setErrorMsg('Unsupported image format. Choose a JPEG, PNG, or WebP image.');
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
-      setErrorMsg('File size exceeds the 10 MB limit.');
+    if (file.size > MAX_IMAGE_SIZE_BYTES) {
+      setErrorMsg('The selected image exceeds the 10 MB limit.');
       return;
     }
+
     setSelectedFile(file);
     setPreviewUrl(URL.createObjectURL(file));
     setResult(null);
     setErrorMsg(null);
+    setViewMode('annotated');
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      validateAndSetImage(file);
-    }
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) validateAndSetImage(file);
+    event.currentTarget.value = '';
   };
 
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      validateAndSetImage(file);
-    }
+  const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragActive(false);
+    if (analyzing) return;
+    const file = event.dataTransfer.files[0];
+    if (file) validateAndSetImage(file);
   };
+
+  const clearImage = () => {
+    setSelectedFile(null);
+    setPreviewUrl(null);
+    setResult(null);
+    setErrorMsg(null);
+    setViewMode('annotated');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const modelStatusAvailable = Boolean(modelStatus?.available && modelStatus.weights_present);
+  const modelKnownUnavailable = Boolean(
+    modelStatus && (!modelStatus.available || !modelStatus.weights_present)
+  ) || Boolean(inferenceUnavailableMessage);
+  const analyzeDisabled =
+    !selectedFile || analyzing || loadingStatus || modelKnownUnavailable;
 
   const handleAnalyze = async () => {
-    if (!selectedFile) return;
+    if (analyzeDisabled || !selectedFile) return;
 
     setAnalyzing(true);
     setErrorMsg(null);
@@ -101,477 +150,453 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
 
     try {
       const data = await detectRoadDamage(selectedFile, confidenceThreshold);
+      if (!data.success) {
+        setErrorMsg('The API did not return a successful detection result.');
+        return;
+      }
       setResult(data);
       setViewMode('annotated');
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Road distress detection failed.');
+    } catch (error: unknown) {
+      if (error instanceof ApiRequestError && error.kind === 'missing_model') {
+        setInferenceUnavailableMessage(
+          `The API reported MODEL_UNAVAILABLE. The model cannot currently perform inference. ${getApiErrorMessage(error)}`
+        );
+      } else {
+        setErrorMsg(getApiErrorMessage(error));
+      }
     } finally {
       setAnalyzing(false);
     }
   };
 
-  const getClassBadgeColor = (code: string) => {
-    switch (code) {
-      case 'D00':
-        return 'bg-blue-50 text-blue-700 border-blue-200';
-      case 'D10':
-        return 'bg-cyan-50 text-cyan-700 border-cyan-200';
-      case 'D20':
-        return 'bg-amber-50 text-amber-700 border-amber-200';
-      case 'D40':
-        return 'bg-rose-50 text-rose-700 border-rose-200';
-      default:
-        return 'bg-slate-50 text-slate-700 border-slate-200';
-    }
-  };
-
   const handlePrefillReport = (item?: DamageDetectionItem) => {
-    if (!onPrefillHazard) return;
+    if (!onPrefillHazard || !selectedFile) return;
 
-    const topItem = item || (result?.detections && result.detections[0]);
-    const hazardType = topItem?.suggested_hazard_type || 'pothole';
-    const severity = topItem?.suggested_severity || 'medium';
-    const distressName = topItem?.class_name || 'Road distress';
-    const classCode = topItem?.class_code || 'D40';
+    const detection = item || result?.detections[0];
+    if (!detection) return;
 
+    const box = detection.box;
     onPrefillHazard({
-      hazard_type: hazardType,
-      severity: severity,
-      title: `AI Advisory Observation: ${distressName} (${classCode})`,
-      description: `Detected by YOLO Road Damage Model with ${
-        topItem ? Math.round(topItem.confidence * 100) : 0
-      }% confidence. Coordinates: ${
-        topItem
-          ? `box [xmin: ${topItem.box.xmin.toFixed(2)}, ymin: ${topItem.box.ymin.toFixed(2)}]`
-          : 'N/A'
-      }. Needs municipal field verification.`,
-      imageFile: selectedFile || undefined,
+      hazard_type: detection.suggested_hazard_type,
+      severity: detection.suggested_severity,
+      title: `Road damage observation: ${detection.class_name} (${detection.class_code})`,
+      description: `AI-assisted detection with ${Math.round(detection.confidence * 100)}% confidence. Bounding box: xmin ${box.xmin.toFixed(3)}, ymin ${box.ymin.toFixed(3)}, xmax ${box.xmax.toFixed(3)}, ymax ${box.ymax.toFixed(3)}. Please verify this observation in the field.`,
+      imageFile: selectedFile,
     });
   };
 
+  const statusLabel = loadingStatus
+    ? 'Checking availability'
+    : modelStatusError
+    ? 'Status check failed'
+    : inferenceUnavailableMessage
+    ? 'Inference unavailable'
+    : modelStatusAvailable
+    ? 'Available'
+    : modelStatus && !modelStatus.weights_present
+    ? 'Weights missing'
+    : modelStatus
+    ? 'Model unavailable'
+    : 'Unknown';
+
+  const statusVariant: 'success' | 'warning' | 'danger' | 'neutral' = loadingStatus
+    ? 'neutral'
+    : modelStatusError || inferenceUnavailableMessage || (modelStatus && !modelStatus.weights_present)
+    ? 'danger'
+    : modelStatusAvailable
+    ? 'success'
+    : modelStatus
+    ? 'warning'
+    : 'neutral';
+
+  const annotatedImageUrl = result?.annotated_image_url
+    ? getHazardImageUrl(result.annotated_image_url) || result.annotated_image_url
+    : null;
+  const resultImageUrl = viewMode === 'annotated' && annotatedImageUrl
+    ? annotatedImageUrl
+    : previewUrl;
+
   return (
     <div className="space-y-6">
-      {/* Top Header Card */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 text-xs font-semibold uppercase font-mono tracking-wider bg-indigo-50 text-indigo-700 border border-indigo-200 rounded">
-                Phase 3 Active
-              </span>
-              <h2 className="text-xl font-bold text-slate-900 tracking-tight">
-                AI Road-Damage Detection (YOLO)
-              </h2>
-            </div>
-            <p className="text-sm text-slate-500 mt-1">
-              Automated road surface damage localization for cracks (D00, D10, D20) and potholes (D40) with bounding box inference.
-            </p>
-          </div>
+      <header className="space-y-2">
+        <h1 className="ui-page-title">Road Damage Detection</h1>
+        <p className="ui-body">Upload road images to identify and classify visible road damage.</p>
+      </header>
 
-          {/* Model Status Badge */}
+      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(20rem,0.8fr)]">
+        <section className="ui-card min-w-0 space-y-4">
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl">
-              <Cpu className="w-4 h-4 text-slate-600" />
-              <div className="text-xs">
-                <span className="text-slate-500 block">Compute Target</span>
-                <span className="font-semibold text-slate-800 uppercase font-mono">
-                  {modelStatus?.device || 'CPU'}
-                </span>
-              </div>
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-blue-200 bg-blue-50">
+              <ImageIcon className="h-5 w-5 text-blue-700" aria-hidden="true" />
             </div>
-
-            <div className={`flex items-center gap-2 px-3 py-2 border rounded-xl ${
-              modelStatus?.available
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-amber-50 border-amber-200 text-amber-800'
-            }`}>
-              {modelStatus?.available ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              ) : (
-                <AlertTriangle className="w-4 h-4 text-amber-600" />
-              )}
-              <div className="text-xs">
-                <span className="block opacity-80">Model Status</span>
-                <span className="font-semibold">
-                  {loadingStatus
-                    ? 'Checking...'
-                    : modelStatus?.available
-                    ? 'YOLO Online'
-                    : 'Weights Pending'}
-                </span>
-              </div>
+            <div>
+              <h2 className="ui-section-title">Image workspace</h2>
+              <p className="ui-secondary mt-1">Upload one clear road image for analysis.</p>
             </div>
           </div>
-        </div>
 
-        {/* Model Pending Warning Box (Non-blocking) */}
-        {loadingStatus && (
-          <div className="mt-4 p-4 bg-slate-50 border border-slate-200 rounded-xl animate-pulse flex items-center gap-3">
-            <div className="w-5 h-5 rounded-full bg-slate-200 shrink-0" />
-            <div className="space-y-1.5 flex-1">
-              <div className="h-3 w-1/4 bg-slate-200 rounded" />
-              <div className="h-2.5 w-2/3 bg-slate-200 rounded" />
-            </div>
-          </div>
-        )}
-
-        {!loadingStatus && !modelStatus?.available && (
-          <div className="mt-4 p-4 bg-amber-50/80 border border-amber-200 rounded-xl text-xs text-amber-950 space-y-2">
-            <div className="flex items-start gap-3">
-              <Info className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <p className="font-semibold text-amber-900">Trained YOLO weights file is not loaded yet.</p>
-                <p className="text-amber-800 leading-relaxed">
-                  {modelStatus?.details ||
-                    'Place your trained road_damage_yolo.pt weights in backend/app/ml/artifacts/ or run the training pipeline with convert_rdd.py and train.py.'}
-                </p>
-              </div>
-            </div>
-            <div className="pl-8 pt-2 border-t border-amber-200/60 font-mono text-[11px] text-amber-900">
-              <span className="font-sans font-semibold block text-[10px] uppercase text-amber-800 mb-0.5">Dataset Verification Command:</span>
-              <code className="bg-amber-100/70 px-2 py-0.5 rounded text-amber-950">python -m app.ml.dataset.convert_rdd --validate-only &lt;dataset_dir&gt;</code>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Tri-Fold Status Guide Banner */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-sky-50/60 border border-sky-200/80 rounded-xl p-4">
-          <div className="flex items-center gap-2 font-semibold text-sky-900 text-sm mb-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-sky-500"></span>
-            1. AI Advisory Detection
-          </div>
-          <p className="text-xs text-sky-800/90 leading-relaxed">
-            Automated neural network inference on image pixels. Advisory triage assistance only; not an official road audit.
-          </p>
-        </div>
-
-        <div className="bg-amber-50/60 border border-amber-200/80 rounded-xl p-4">
-          <div className="flex items-center gap-2 font-semibold text-amber-900 text-sm mb-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
-            2. Citizen-Submitted Report
-          </div>
-          <p className="text-xs text-amber-800/90 leading-relaxed">
-            Self-reported observation by drivers or pedestrians with geotagged coordinates. Unverified until inspection.
-          </p>
-        </div>
-
-        <div className="bg-emerald-50/60 border border-emerald-200/80 rounded-xl p-4">
-          <div className="flex items-center gap-2 font-semibold text-emerald-900 text-sm mb-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-            3. Verified Road Hazard
-          </div>
-          <p className="text-xs text-emerald-800/90 leading-relaxed">
-            Authenticated by municipal engineers or authorized road maintenance teams for repair scheduling.
-          </p>
-        </div>
-      </div>
-
-      {/* Main Analysis Panel */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Upload & Controls Column */}
-        <div className="lg:col-span-5 space-y-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
-            <h3 className="text-sm font-semibold text-slate-900 uppercase tracking-wider font-mono">
-              Upload Road Image
-            </h3>
-
-            {/* Dropzone */}
-            <div
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className="border-2 border-dashed border-slate-300 hover:border-indigo-400 bg-slate-50/50 hover:bg-indigo-50/20 rounded-2xl p-6 text-center cursor-pointer transition-colors"
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={handleFileChange}
-                className="hidden"
+          <div
+            onDragOver={(event) => {
+              event.preventDefault();
+              if (!analyzing) setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={handleDrop}
+            aria-label="Road image drop area"
+            className={`relative flex min-h-[18rem] flex-col items-center justify-center overflow-hidden rounded-xl border-2 border-dashed p-4 text-center transition-colors sm:min-h-[24rem] ${
+              dragActive
+                ? 'border-blue-600 bg-blue-50'
+                : 'border-slate-300 bg-slate-50 hover:border-blue-400'
+            }`}
+          >
+            {previewUrl ? (
+              <img
+                src={previewUrl}
+                alt="Selected road image preview"
+                className="max-h-[22rem] w-full rounded-lg object-contain"
               />
-              <UploadCloud className="w-10 h-10 text-indigo-500 mx-auto mb-2" />
-              <p className="text-sm font-medium text-slate-800">
-                {selectedFile ? selectedFile.name : 'Click to select or drop road image'}
-              </p>
-              <p className="text-xs text-slate-500 mt-1">JPEG, PNG, or WebP up to 10 MB</p>
-            </div>
-
-            {selectedFile && (
-              <div className="flex items-center justify-between p-2.5 bg-indigo-50/50 rounded-xl border border-indigo-100 text-xs">
-                <span className="truncate text-indigo-950 font-medium max-w-[200px]">{selectedFile.name}</span>
+            ) : (
+              <div className="flex max-w-md flex-col items-center gap-3 py-8">
+                <UploadCloud className="h-10 w-10 text-blue-700" aria-hidden="true" />
+                <div>
+                  <p className="ui-card-title">Drag and drop an image here</p>
+                  <p className="ui-secondary mt-1">or choose a file from your device</p>
+                </div>
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedFile(null);
-                    setPreviewUrl(null);
-                    setResult(null);
-                    setErrorMsg(null);
-                    if (fileInputRef.current) fileInputRef.current.value = '';
-                  }}
-                  className="text-xs text-rose-600 hover:text-rose-800 font-semibold px-2 py-0.5 rounded hover:bg-rose-50 cursor-pointer"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={analyzing}
+                  className="ui-button ui-button-primary"
                 >
-                  Clear Image
+                  <Camera className="h-5 w-5" aria-hidden="true" />
+                  Upload image
                 </button>
               </div>
             )}
+          </div>
 
-            {/* Confidence Slider */}
-            <div className="space-y-2 pt-2 border-t border-slate-100">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-slate-700 flex items-center gap-1.5">
-                  <Sliders className="w-3.5 h-3.5 text-slate-500" />
-                  Confidence Threshold
-                </span>
-                <span className="font-mono font-semibold text-indigo-600">
-                  {Math.round(confidenceThreshold * 100)}%
-                </span>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            onChange={handleFileChange}
+            disabled={analyzing}
+            className="sr-only"
+            aria-label="Upload a road image"
+          />
+
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="ui-secondary">Supported: JPEG, PNG, WebP · Maximum 10 MB</p>
+            {selectedFile && (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={analyzing}
+                  className="ui-button ui-button-outline"
+                >
+                  <UploadCloud className="h-5 w-5 text-blue-700" aria-hidden="true" />
+                  Replace image
+                </button>
+                <button
+                  type="button"
+                  onClick={clearImage}
+                  disabled={analyzing}
+                  className="ui-button ui-button-ghost"
+                >
+                  <X className="h-5 w-5" aria-hidden="true" />
+                  Remove
+                </button>
               </div>
-              <input
-                type="range"
-                min="0.10"
-                max="0.80"
-                step="0.05"
-                value={confidenceThreshold}
-                onChange={(e) => setConfidenceThreshold(parseFloat(e.target.value))}
-                className="w-full accent-indigo-600 cursor-pointer"
-              />
-              <div className="flex justify-between text-[10px] text-slate-400 font-mono">
-                <span>10% (High Recall)</span>
-                <span>80% (High Precision)</span>
+            )}
+          </div>
+
+          {selectedFile && (
+            <p className="break-all text-sm font-medium text-slate-700">
+              Selected: {selectedFile.name}
+            </p>
+          )}
+
+          {errorMsg && (
+            <div role="alert" aria-live="assertive" className="ui-state ui-state-error flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+        </section>
+
+        <div className="space-y-6">
+          <section className="ui-card space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <Cpu className="h-5 w-5 text-blue-700" aria-hidden="true" />
+                <h2 className="ui-card-title">Model availability</h2>
               </div>
+              <button
+                type="button"
+                onClick={() => void loadModelStatus()}
+                disabled={loadingStatus || analyzing}
+                className="ui-button ui-button-outline"
+              >
+                <RefreshCw className={`h-5 w-5 ${loadingStatus ? 'animate-spin' : ''}`} aria-hidden="true" />
+                {modelStatusError || modelKnownUnavailable ? 'Check again' : 'Refresh status'}
+              </button>
             </div>
 
-            {/* Target Distress Classes Reference */}
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1.5">
-              <span className="font-semibold text-slate-700 block">Target Distress Classes:</span>
-              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-                  <span className="font-mono font-medium">D00:</span> Longitudinal
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-cyan-500"></span>
-                  <span className="font-mono font-medium">D10:</span> Transverse
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-amber-500"></span>
-                  <span className="font-mono font-medium">D20:</span> Alligator
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-rose-500"></span>
-                  <span className="font-mono font-medium">D40:</span> Pothole
-                </div>
-              </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <StatusBadge status={statusLabel} variant={statusVariant} />
+              {modelStatus?.device && (
+                <span className="ui-secondary">Execution device: {modelStatus.device.toUpperCase()}</span>
+              )}
             </div>
 
-            {/* Submit Button */}
+            {loadingStatus && (
+              <p role="status" className="ui-secondary">Checking the model status endpoint.</p>
+            )}
+
+            {modelStatusError && (
+              <div role="alert" className="ui-state ui-state-error">
+                <p className="font-semibold">Model availability could not be checked.</p>
+                <p className="mt-1 break-words">{modelStatusError}</p>
+                <p className="mt-2">This request failure does not confirm that model weights are missing.</p>
+              </div>
+            )}
+
+            {!loadingStatus && !modelStatusError && modelStatus && !modelStatusAvailable && (
+              <div role="status" className={`ui-state ${modelStatus.weights_present ? 'ui-state-loading' : 'ui-state-error'}`}>
+                <p className="font-semibold">
+                  {modelStatus.weights_present
+                    ? 'The model is not currently available for inference.'
+                    : 'Road-damage model weights are unavailable.'}
+                </p>
+                <p className="mt-1 break-words">
+                  {modelStatus.details || (
+                    modelStatus.weights_present
+                      ? 'The status endpoint reports that the model is not ready.'
+                      : 'The status endpoint confirms the configured model weights are not present.'
+                  )}
+                </p>
+              </div>
+            )}
+
+            {inferenceUnavailableMessage && (
+              <div role="alert" className="ui-state ui-state-error">
+                <p className="font-semibold">The model cannot currently perform inference.</p>
+                <p className="mt-1 break-words">{inferenceUnavailableMessage}</p>
+                <p className="mt-2">Check model availability before trying again.</p>
+              </div>
+            )}
+          </section>
+
+          <section className="ui-card space-y-4">
+            <div className="flex items-center gap-3">
+              <SlidersHorizontal className="h-5 w-5 text-blue-700" aria-hidden="true" />
+              <h2 className="ui-card-title">Detection settings</h2>
+            </div>
+
+            <label htmlFor="confidence-threshold" className="ui-label flex items-center justify-between gap-3">
+              <span>Confidence threshold</span>
+              <span className="font-mono text-blue-800">{Math.round(confidenceThreshold * 100)}%</span>
+            </label>
+            <input
+              id="confidence-threshold"
+              type="range"
+              min="0.10"
+              max="0.80"
+              step="0.05"
+              value={confidenceThreshold}
+              onChange={(event) => {
+                setConfidenceThreshold(Number(event.target.value));
+                setResult(null);
+              }}
+              disabled={analyzing}
+              className="!min-h-0 !rounded-none !border-0 !bg-transparent !p-0 h-2 w-full cursor-pointer accent-blue-600 disabled:cursor-not-allowed"
+            />
+            <div className="flex justify-between text-sm text-slate-600">
+              <span>10%</span>
+              <span>80%</span>
+            </div>
+
+            <div className="border-t border-slate-100 pt-4">
+              <h3 className="ui-label mb-2">Supported damage classes</h3>
+              <ul className="grid grid-cols-1 gap-2 text-sm text-slate-700 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
+                <li><strong className="font-mono text-blue-800">D00</strong> — Longitudinal crack</li>
+                <li><strong className="font-mono text-blue-800">D10</strong> — Transverse crack</li>
+                <li><strong className="font-mono text-blue-800">D20</strong> — Alligator crack</li>
+                <li><strong className="font-mono text-blue-800">D40</strong> — Pothole</li>
+              </ul>
+            </div>
+
             <button
-              onClick={handleAnalyze}
-              disabled={!selectedFile || analyzing}
-              className="w-full py-3 px-4 rounded-xl font-medium text-sm text-white bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 disabled:opacity-50 disabled:cursor-not-allowed shadow-md shadow-indigo-500/20 transition-all flex items-center justify-center gap-2"
+              type="button"
+              onClick={() => void handleAnalyze()}
+              disabled={analyzeDisabled}
+              className="ui-button ui-button-primary w-full"
             >
               {analyzing ? (
                 <>
-                  <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Running Neural Inference...
+                  <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                  Analyzing image...
                 </>
               ) : (
-                <>
-                  Run Road Damage Detection
-                  <ChevronRight className="w-4 h-4" />
-                </>
+                <>Analyze Image</>
               )}
             </button>
 
-            {errorMsg && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
-              </div>
+            {loadingStatus && (
+              <p className="ui-secondary">Analysis is disabled while model availability is being checked.</p>
             )}
-          </div>
-        </div>
-
-        {/* Results & Visualization Column */}
-        <div className="lg:col-span-7 space-y-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="text-sm font-semibold text-slate-900 uppercase tracking-wider font-mono flex items-center gap-2">
-                <Eye className="w-4 h-4 text-indigo-600" />
-                Detection Visualizer
-              </h3>
-
-              {result && (
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => setViewMode('annotated')}
-                    className={`px-2.5 py-1 text-xs rounded-lg font-medium transition-colors ${
-                      viewMode === 'annotated'
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    AI Annotated
-                  </button>
-                  <button
-                    onClick={() => setViewMode('original')}
-                    className={`px-2.5 py-1 text-xs rounded-lg font-medium transition-colors ${
-                      viewMode === 'original'
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    Original Photo
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Image Canvas / Preview */}
-            <div className="relative rounded-xl overflow-hidden bg-slate-900 min-h-[300px] flex items-center justify-center border border-slate-800">
-              {result && viewMode === 'annotated' && result.annotated_image_url ? (
-                <img
-                  src={getHazardImageUrl(result.annotated_image_url) || result.annotated_image_url}
-                  alt="AI Annotated Detections"
-                  className="max-h-[460px] w-auto mx-auto object-contain"
-                />
-              ) : previewUrl ? (
-                <img
-                  src={previewUrl}
-                  alt="Original Road Surface"
-                  className="max-h-[460px] w-auto mx-auto object-contain"
-                />
-              ) : (
-                <div className="text-center p-8 text-slate-400 text-xs">
-                  <UploadCloud className="w-8 h-8 text-slate-600 mx-auto mb-2" />
-                  Select an image and click "Run Road Damage Detection" to view annotated results.
-                </div>
-              )}
-
-              {analyzing && (
-                <div className="absolute inset-0 bg-slate-900/70 backdrop-blur-xs flex flex-col items-center justify-center text-white space-y-2">
-                  <div className="w-8 h-8 border-2 border-indigo-400/30 border-t-indigo-400 rounded-full animate-spin" />
-                  <p className="text-xs font-mono">Running YOLOv8 inference on CPU...</p>
-                </div>
-              )}
-            </div>
-
-            {/* Detection Summary Bar */}
-            {result && (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs">
-                  <div className="flex items-center gap-4">
-                    <div>
-                      <span className="text-slate-500 block">Detections Found</span>
-                      <span className="font-bold text-slate-900 text-sm">
-                        {result.detections_count} {result.detections_count === 1 ? 'distress' : 'distresses'}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block">Inference Latency</span>
-                      <span className="font-mono font-semibold text-slate-800 flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5 text-slate-400" />
-                        {result.inference_time_ms} ms
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block">Image Dimensions</span>
-                      <span className="font-mono text-slate-800">
-                        {result.image_width} x {result.image_height}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Quick Action to File Report */}
-                  {result.detections_count > 0 && onPrefillHazard && (
-                    <button
-                      onClick={() => handlePrefillReport()}
-                      className="px-3 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 shadow-sm"
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      Prefill Citizen Report
-                    </button>
-                  )}
-                </div>
-
-                {/* Detections List */}
-                <div className="space-y-2">
-                  <h4 className="text-xs font-semibold text-slate-700 uppercase tracking-wider font-mono">
-                    Classified Damage Items
-                  </h4>
-                  {result.detections.length === 0 ? (
-                    <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                      No road distress detected above the {Math.round(confidenceThreshold * 100)}% confidence threshold.
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {result.detections.map((det, idx) => (
-                        <div
-                          key={idx}
-                          className="p-3 bg-white border border-slate-200 rounded-xl shadow-xs space-y-2 hover:border-indigo-300 transition-colors"
-                        >
-                          <div className="flex items-center justify-between">
-                            <span
-                              className={`px-2 py-0.5 rounded text-xs font-mono font-bold border ${getClassBadgeColor(
-                                det.class_code
-                              )}`}
-                            >
-                              {det.class_code}: {det.class_name}
-                            </span>
-                            <span className="text-xs font-mono font-semibold text-slate-700">
-                              {Math.round(det.confidence * 100)}%
-                            </span>
-                          </div>
-
-                          <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                            <div
-                              className="bg-indigo-600 h-1.5 rounded-full"
-                              style={{ width: `${det.confidence * 100}%` }}
-                            />
-                          </div>
-
-                          <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-50">
-                            <span>
-                              Severity:{' '}
-                              <strong className="text-slate-700 uppercase font-mono">
-                                {det.suggested_severity}
-                              </strong>
-                            </span>
-                            {onPrefillHazard && (
-                              <button
-                                type="button"
-                                onClick={() => handlePrefillReport(det)}
-                                className="text-[10px] font-semibold text-sky-700 hover:text-sky-900 bg-sky-50 hover:bg-sky-100 px-2 py-0.5 rounded-md border border-sky-200 transition-colors flex items-center gap-1 cursor-pointer"
-                                title="Prefill citizen report with this specific distress"
-                              >
-                                <FileText className="w-3 h-3 text-sky-600" />
-                                <span>Report Item</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Mandatory Advisory Notice Banner */}
-                <div className="p-4 bg-indigo-50/70 border border-indigo-200 rounded-xl text-xs text-indigo-950 flex items-start gap-3">
-                  <ShieldAlert className="w-5 h-5 text-indigo-600 flex-shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <p className="font-bold">MANDATORY ADVISORY NOTICE</p>
-                    <p className="text-indigo-900/90 leading-relaxed">{result.disclaimer}</p>
-                  </div>
-                </div>
-              </div>
+            {modelKnownUnavailable && !loadingStatus && (
+              <p className="ui-secondary">Analysis is disabled until the model is available.</p>
             )}
-          </div>
+            {modelStatusError && !loadingStatus && !modelKnownUnavailable && (
+              <p className="ui-secondary">Availability is unknown; inference can still be attempted.</p>
+            )}
+          </section>
         </div>
       </div>
+
+      <section aria-labelledby="detection-results-title" className="ui-card space-y-5">
+        <header className="flex items-center gap-3 border-b border-slate-100 pb-4">
+          <ImageIcon className="h-5 w-5 text-blue-700" aria-hidden="true" />
+          <h2 id="detection-results-title" className="ui-section-title">Detection results</h2>
+        </header>
+
+        {!result ? (
+          <div className="ui-state ui-state-empty py-8">
+            <p className="ui-card-title">No analysis results yet</p>
+            <p className="ui-secondary mt-2">Upload an image and select Analyze Image to see returned detections.</p>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <ResultDetail label="Detections" value={`${result.detections_count}`} />
+              <ResultDetail label="Inference time" value={`${result.inference_time_ms} ms`} />
+              <ResultDetail label="Image dimensions" value={`${result.image_width} × ${result.image_height}`} />
+              <ResultDetail
+                label="Model"
+                value={`${result.model_name}${result.model_version ? ` · ${result.model_version}` : ''}`}
+              />
+            </div>
+
+            {resultImageUrl && (
+              <div className="space-y-3">
+                {annotatedImageUrl && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('annotated')}
+                      aria-pressed={viewMode === 'annotated'}
+                      className={`ui-button ${viewMode === 'annotated' ? 'ui-button-primary' : 'ui-button-outline'}`}
+                    >
+                      Annotated image
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('original')}
+                      aria-pressed={viewMode === 'original'}
+                      className={`ui-button ${viewMode === 'original' ? 'ui-button-primary' : 'ui-button-outline'}`}
+                    >
+                      Original image
+                    </button>
+                  </div>
+                )}
+                <img
+                  src={resultImageUrl}
+                  alt={viewMode === 'annotated' && annotatedImageUrl
+                    ? 'Road damage detection annotation'
+                    : 'Original road image'}
+                  className="max-h-[28rem] w-full rounded-xl border border-slate-200 bg-slate-50 object-contain"
+                />
+              </div>
+            )}
+
+            {result.detections_count !== result.detections.length && (
+              <div role="alert" className="ui-state ui-state-error">
+                The API reported {result.detections_count} detections but returned {result.detections.length} detection items.
+              </div>
+            )}
+
+            {result.detections.length === 0 && result.detections_count === 0 ? (
+              <div className="ui-state ui-state-success flex items-center gap-3">
+                <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" />
+                No damage detections were returned for this image at the selected threshold.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <h3 className="ui-card-title">Detected damage</h3>
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  {result.detections.map((detection, index) => {
+                    const boxLabel = detection.box.pixel_box
+                      ? `Pixel bounds: ${detection.box.pixel_box.join(', ')}`
+                      : `Normalized bounds: ${detection.box.xmin.toFixed(3)}, ${detection.box.ymin.toFixed(3)} to ${detection.box.xmax.toFixed(3)}, ${detection.box.ymax.toFixed(3)}`;
+
+                    return (
+                      <article key={`${detection.class_code}-${index}`} className="ui-card space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <StatusBadge
+                            status={`${detection.class_code}: ${detection.class_name}`}
+                            variant="info"
+                          />
+                          <span className="text-base font-semibold text-slate-800">
+                            {Math.round(detection.confidence * 100)}% confidence
+                          </span>
+                        </div>
+                        <p className="text-sm text-slate-700">
+                          Suggested severity: <span className="font-semibold capitalize">{detection.suggested_severity}</span>
+                        </p>
+                        <p className="break-words font-mono text-sm text-slate-600">{boxLabel}</p>
+                        {onPrefillHazard && (
+                          <button
+                            type="button"
+                            onClick={() => handlePrefillReport(detection)}
+                            className="ui-button ui-button-outline"
+                          >
+                            <FileText className="h-5 w-5 text-blue-700" aria-hidden="true" />
+                            Prefill hazard report
+                          </button>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {result.detections.length > 0 && onPrefillHazard && (
+              <button
+                type="button"
+                onClick={() => handlePrefillReport()}
+                className="ui-button ui-button-primary"
+              >
+                <FileText className="h-5 w-5" aria-hidden="true" />
+                Prefill report with first detection
+              </button>
+            )}
+
+            {result.disclaimer && (
+              <div className="ui-state flex items-start gap-3 border-blue-200 bg-blue-50 text-blue-900">
+                <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-blue-700" aria-hidden="true" />
+                <p>{result.disclaimer}</p>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 };
+
+interface ResultDetailProps {
+  label: string;
+  value: string;
+}
+
+const ResultDetail: React.FC<ResultDetailProps> = ({ label, value }) => (
+  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+    <p className="ui-secondary">{label}</p>
+    <p className="mt-1 break-words text-base font-semibold text-slate-900">{value}</p>
+  </div>
+);
+
+export default DamageDetectionView;

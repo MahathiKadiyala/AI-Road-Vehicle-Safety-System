@@ -1,965 +1,982 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  ShieldAlert,
-  AlertTriangle,
-  CheckCircle2,
-  HelpCircle,
-  FileText,
-  RotateCcw,
-  Sparkles,
-  Info,
   Car,
-  Gauge,
+  Shield,
+  AlertTriangle,
+  Info,
+  Calendar,
+  ChevronRight,
+  BookOpen,
   Sliders,
-  Scale,
-  ChevronDown,
-  ChevronUp,
+  FileText,
+  History,
+  RefreshCw,
+  Eye,
 } from 'lucide-react';
 import {
-  VehicleAssessmentPayload,
   VehicleAssessmentResult,
   VehicleStandardsResponse,
 } from '../../types';
-import { assessVehicle, fetchVehicleStandards } from '../../services/api';
+import {
+  assessVehicle,
+  fetchVehicleStandards,
+  fetchVehicleAssessments,
+  getApiErrorMessage,
+} from '../../services/api';
+import { StatusBadge } from '../common/StatusBadge';
 
 interface VehicleAssessmentViewProps {
   onApplyToRisk?: (score: number) => void;
 }
 
 export const VehicleAssessmentView: React.FC<VehicleAssessmentViewProps> = ({ onApplyToRisk }) => {
+  // Vehicle identification inputs
+  const [vehicleMake, setVehicleMake] = useState<string>('');
+  const [vehicleModel, setVehicleModel] = useState<string>('');
+  const [odometerKm, setOdometerKm] = useState<number | ''>('');
+
   // Form input state
-  const [make, setMake] = useState<string>('Maruti Suzuki');
-  const [model, setModel] = useState<string>('Swift VXi');
-  const [year, setYear] = useState<number>(2020);
-  const [odometerKm, setOdometerKm] = useState<number>(45000);
-  const [vehicleCategory, setVehicleCategory] = useState<string>('M1_passenger_car');
-  const [tyreTreadMm, setTyreTreadMm] = useState<number>(4.2);
-  const [brakePadMm, setBrakePadMm] = useState<number>(6.5);
-  const [serviceRecordsCount, setServiceRecordsCount] = useState<number>(4);
-  const [pastAccidentsCount, setPastAccidentsCount] = useState<number>(0);
-  const [pucValid, setPucValid] = useState<boolean | null>(true);
-  const [insuranceValid, setInsuranceValid] = useState<boolean | null>(true);
+  const [vehicleCategory, setVehicleCategory] = useState<string>('');
+  const [vehicleAge, setVehicleAge] = useState<number | ''>('');
+  const [serviceRecordsCount, setServiceRecordsCount] = useState<number | ''>('');
+  const [pastAccidentsCount, setPastAccidentsCount] = useState<number | ''>('');
+
+  // Physical wear inputs remain unknown until the user supplies measurements.
+  const [tyreTreadMm, setTyreTreadMm] = useState<number | null>(null);
+  const [brakePadMm, setBrakePadMm] = useState<number | null>(null);
+  const [showAdvancedWear, setShowAdvancedWear] = useState<boolean>(true);
+
+  // Document status
+  const [pucValid, setPucValid] = useState<boolean | null>(null);
+  const [insuranceValid, setInsuranceValid] = useState<boolean | null>(null);
   const [fitnessValid, setFitnessValid] = useState<boolean | null>(null);
+
+  // Disclaimer acknowledgement
   const [disclaimerAck, setDisclaimerAck] = useState<boolean>(false);
 
-  // API interaction state
+  // Assessment result & API state
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<VehicleAssessmentResult | null>(null);
 
-  // Standards registry drawer/collapse
+  // Standards registry drawer
   const [standards, setStandards] = useState<VehicleStandardsResponse | null>(null);
-  const [showStandards, setShowStandards] = useState<boolean>(false);
+  const [standardsError, setStandardsError] = useState<string | null>(null);
+  const [showStandardsModal, setShowStandardsModal] = useState<boolean>(false);
 
+  // Assessment history state
+  const [history, setHistory] = useState<VehicleAssessmentResult[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState<boolean>(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyTotal, setHistoryTotal] = useState<number>(0);
+  const [historyRiskFilter, setHistoryRiskFilter] = useState<string>('');
+  const submissionLock = useRef(false);
+
+  const loadHistory = useCallback(async () => {
+    setLoadingHistory(true);
+    setHistoryError(null);
+    try {
+      const data = await fetchVehicleAssessments({
+        limit: 10,
+        risk_tier: historyRiskFilter || undefined,
+      });
+      setHistory(data.items);
+      setHistoryTotal(data.total);
+    } catch (err) {
+      setHistoryError(getApiErrorMessage(err));
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, [historyRiskFilter]);
+
+  // Load reference standards and saved assessments; never create a sample assessment.
   useEffect(() => {
     let isMounted = true;
-    async function loadStandards() {
+    async function init() {
       try {
-        const data = await fetchVehicleStandards();
-        if (isMounted) setStandards(data);
+        const std = await fetchVehicleStandards();
+        if (isMounted) setStandards(std);
       } catch (err) {
-        console.warn('Could not load standards registry:', err);
+        if (isMounted) setStandardsError(getApiErrorMessage(err));
       }
+
+      if (isMounted) await loadHistory();
     }
-    loadStandards();
+
+    init();
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [loadHistory]);
 
-  // Category-dependent statutory thresholds
-  const statTyreLimit = vehicleCategory === 'L_two_three_wheeler' ? 0.8 : 1.6;
-  const advisoryTyreLimit = vehicleCategory === 'L_two_three_wheeler' ? 1.5 : 2.5;
-
-  // Presets for quick evaluation demonstrations
-  const loadPreset = (type: 'compliant_car' | 'compliant_2w' | 'cmvr_tyre_violation' | 'critical_brake_wear' | 'high_mileage') => {
+  const handleAssess = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (submissionLock.current || loading) return;
     setErrorMsg(null);
-    setResult(null);
-    setDisclaimerAck(true);
 
-    if (type === 'compliant_car') {
-      setVehicleCategory('M1_passenger_car');
-      setMake('Honda');
-      setModel('City ZX');
-      setYear(2022);
-      setOdometerKm(28000);
-      setTyreTreadMm(5.5);
-      setBrakePadMm(8.0);
-      setServiceRecordsCount(4);
-      setPastAccidentsCount(0);
-      setPucValid(true);
-      setInsuranceValid(true);
-      setFitnessValid(null);
-    } else if (type === 'compliant_2w') {
-      // Demonstrates category-specific 0.8 mm threshold under CMVR Rule 95
-      setVehicleCategory('L_two_three_wheeler');
-      setMake('Hero');
-      setModel('Splendor Plus');
-      setYear(2021);
-      setOdometerKm(18000);
-      setTyreTreadMm(1.2); // Compliant for 2W (>=0.8 mm), but would violate 1.6 mm car rule!
-      setBrakePadMm(3.8);
-      setServiceRecordsCount(3);
-      setPastAccidentsCount(0);
-      setPucValid(true);
-      setInsuranceValid(true);
-      setFitnessValid(null);
-    } else if (type === 'cmvr_tyre_violation') {
-      setVehicleCategory('M1_passenger_car');
-      setMake('Hyundai');
-      setModel('i20 Sportz');
-      setYear(2017);
-      setOdometerKm(72000);
-      setTyreTreadMm(1.2); // Below 1.6 mm statutory limit for cars
-      setBrakePadMm(4.5);
-      setServiceRecordsCount(2);
-      setPastAccidentsCount(0);
-      setPucValid(true);
-      setInsuranceValid(true);
-      setFitnessValid(null);
-    } else if (type === 'critical_brake_wear') {
-      setVehicleCategory('M1_passenger_car');
-      setMake('Tata');
-      setModel('Nexon XZ');
-      setYear(2018);
-      setOdometerKm(88000);
-      setTyreTreadMm(2.2);
-      setBrakePadMm(1.4); // Below 2.0 mm manufacturer discard threshold (Advisory)
-      setServiceRecordsCount(1);
-      setPastAccidentsCount(2);
-      setPucValid(false);
-      setInsuranceValid(true);
-      setFitnessValid(null);
-    } else if (type === 'high_mileage') {
-      setVehicleCategory('M1_passenger_car');
-      setMake('Toyota');
-      setModel('Innova Crysta');
-      setYear(2008);
-      setOdometerKm(195000);
-      setTyreTreadMm(2.0);
-      setBrakePadMm(3.0);
-      setServiceRecordsCount(8);
-      setPastAccidentsCount(1);
-      setPucValid(true);
-      setInsuranceValid(true);
-      setFitnessValid(false); // Age > 15 years, unrenewed registration
+    // Validate inputs
+    if (!vehicleMake.trim()) {
+      setErrorMsg('Please enter the vehicle make / manufacturer.');
+      return;
     }
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-
+    if (!vehicleModel.trim()) {
+      setErrorMsg('Please enter the vehicle model.');
+      return;
+    }
+    if (odometerKm === '' || !Number.isFinite(odometerKm) || odometerKm < 0) {
+      setErrorMsg('Odometer mileage must be a valid non-negative number.');
+      return;
+    }
+    if (vehicleAge === '' || !Number.isInteger(vehicleAge) || vehicleAge < 0 || vehicleAge > 40) {
+      setErrorMsg('Vehicle age must be between 0 and 40 years.');
+      return;
+    }
+    if (!vehicleCategory) {
+      setErrorMsg('Please select a vehicle category.');
+      return;
+    }
+    if (
+      serviceRecordsCount === '' ||
+      !Number.isInteger(serviceRecordsCount) ||
+      serviceRecordsCount < 0
+    ) {
+      setErrorMsg('Enter a valid non-negative service-record count.');
+      return;
+    }
+    if (
+      pastAccidentsCount === '' ||
+      !Number.isInteger(pastAccidentsCount) ||
+      pastAccidentsCount < 0
+    ) {
+      setErrorMsg('Enter a valid non-negative accident count.');
+      return;
+    }
     if (!disclaimerAck) {
-      setErrorMsg('Mandatory Disclaimer: You must acknowledge that this is an advisory estimate and not a legal roadworthiness certification before running the assessment.');
+      setErrorMsg('Mandatory Disclaimer: Please acknowledge that this assessment is a preliminary estimate and not an official inspection.');
       return;
     }
 
+    submissionLock.current = true;
     setLoading(true);
     try {
-      const payload: VehicleAssessmentPayload = {
-        make,
-        model,
-        year: Number(year),
-        odometer_km: Number(odometerKm),
+      const calculatedYear = Math.max(1980, new Date().getFullYear() - Number(vehicleAge));
+      const res = await assessVehicle({
+        make: vehicleMake.trim(),
+        model: vehicleModel.trim(),
+        year: calculatedYear,
+        odometer_km: odometerKm,
         vehicle_category: vehicleCategory,
-        tyre_tread_depth_mm: Number(tyreTreadMm),
-        brake_pad_thickness_mm: Number(brakePadMm),
-        service_records_count: Number(serviceRecordsCount),
-        past_accidents_count: Number(pastAccidentsCount),
+        tyre_tread_depth_mm: tyreTreadMm,
+        brake_pad_thickness_mm: brakePadMm,
+        service_records_count: serviceRecordsCount,
+        past_accidents_count: pastAccidentsCount,
         puc_valid: pucValid,
         insurance_valid: insuranceValid,
         fitness_certificate_valid: fitnessValid,
-        disclaimer_acknowledged: true,
-      };
-
-      const res = await assessVehicle(payload);
+        disclaimer_acknowledged: disclaimerAck,
+      });
       setResult(res);
-      // Smooth scroll to results
-      setTimeout(() => {
-        const el = document.getElementById('assessment-results-section');
-        if (el) el.scrollIntoView({ behavior: 'smooth' });
-      }, 100);
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Vehicle assessment failed.');
+      // Refresh assessment history to include the new submission
+      loadHistory();
+    } catch (err) {
+      setErrorMsg(getApiErrorMessage(err));
     } finally {
+      submissionLock.current = false;
       setLoading(false);
     }
   };
 
-  const resetForm = () => {
-    setResult(null);
-    setErrorMsg(null);
+  const handleSelectHistoryItem = (item: VehicleAssessmentResult) => {
+    setResult(item);
+    setVehicleMake(item.make);
+    setVehicleModel(item.model);
+    const currentYr = new Date().getFullYear();
+    if (item.year) {
+      setVehicleAge(Math.max(0, currentYr - item.year));
+    }
+    setOdometerKm(item.odometer_km);
+    setServiceRecordsCount(item.service_records_count);
+    setPastAccidentsCount(item.past_accidents_count);
+    if (item.vehicle_category) {
+      setVehicleCategory(item.vehicle_category);
+    }
+    setTyreTreadMm(item.tyre_tread_depth_mm ?? null);
+    setBrakePadMm(item.brake_pad_thickness_mm ?? null);
+    setPucValid(item.puc_valid ?? null);
+    setInsuranceValid(item.insurance_valid ?? null);
+    setFitnessValid(item.fitness_certificate_valid ?? null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  // Helper values for display
+  const score = result ? Math.round(result.preliminary_score) : 0;
+  const statutoryCount = result?.statutory_violations?.length ?? 0;
+  const advisoryCount = result?.advisory_warnings?.length ?? 0;
+  const unverifiedCount = result?.missing_unverified_attributes?.length ?? 0;
+
+  // SVG Gauge Calculations
+  const radius = 38;
+  const circumference = 2 * Math.PI * radius;
+  const strokeDashoffset = circumference - (score / 100) * circumference;
 
   return (
     <div className="space-y-6">
-      {/* Header Banner — Simple Light Design */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-sky-50 text-sky-700 border border-sky-200">
-                Phase 4 Active
-              </span>
-              <span className="px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                CMVR / AIS Audited
-              </span>
-            </div>
-            <h1 className="text-xl md:text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2.5">
-              <Car className="w-6 h-6 text-sky-600" />
-              Vehicle Safety & Statutory Compliance Assessment
-            </h1>
-            <p className="text-xs md:text-sm text-slate-500 max-w-3xl leading-relaxed">
-              Transparent, rule-based vehicle safety evaluation distinguishing Indian statutory standards (CMVR 1989 Rule 95) from advisory maintenance wear guidelines.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowStandards(!showStandards)}
-            className="self-start md:self-auto px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-medium text-slate-700 transition-all flex items-center gap-2 shadow-xs"
-          >
-            <Scale className="w-4 h-4 text-sky-600" />
-            <span>Authoritative Standards</span>
-            {showStandards ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
+      {/* Page Header */}
+      <div className="flex items-center gap-3.5">
+        <div className="w-11 h-11 rounded-2xl bg-blue-50 border border-blue-200 text-blue-600 flex items-center justify-center shrink-0">
+          <Car className="w-6 h-6" />
         </div>
-
-        {/* Expandable Standards Registry — Clean Light Cards */}
-        {showStandards && (
-          <div className="mt-5 pt-5 border-t border-slate-100 animate-in fade-in duration-200 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs uppercase font-mono tracking-wider text-slate-700 font-semibold flex items-center gap-1.5">
-                <FileText className="w-3.5 h-3.5 text-sky-600" />
-                Verified Indian Legal & Technical Standards Registry
-              </h3>
-              <span className="text-[10px] text-slate-400 font-mono">
-                Version: {standards?.version || 'CMVR-AIS-Advisory-v2.0'}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-900">Tyre Tread (NSD)</span>
-                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-mono font-semibold border border-rose-200">
-                    Statutory
-                  </span>
-                </div>
-                <div className="text-slate-700 text-[11px]">
-                  <strong>1.6 mm min</strong> (4W M1) / <strong>0.8 mm</strong> (2/3W L)
-                </div>
-                <p className="text-[10px] text-slate-500">
-                  CMVR 1989 Rule 95(3)(iv) & AIS-044. Non-negotiable statutory limit across tyre breadth.
-                </p>
-              </div>
-
-              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-900">Brake Lining</span>
-                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 font-mono font-semibold border border-amber-200">
-                    Advisory OEM
-                  </span>
-                </div>
-                <div className="text-slate-700 text-[11px]">
-                  <strong>&lt; 2.0 mm</strong> (Discard) / <strong>2.0–3.5 mm</strong> (Advisory)
-                </div>
-                <p className="text-[10px] text-slate-500">
-                  Advisory Manufacturer Practice. CMVR Rule 96 regulates stopping performance, not lining mm.
-                </p>
-              </div>
-
-              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-900">Emission PUC</span>
-                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 font-mono font-semibold border border-sky-200">
-                    Statutory
-                  </span>
-                </div>
-                <div className="text-slate-700 text-[11px]">
-                  Mandatory Valid Certificate
-                </div>
-                <p className="text-[10px] text-slate-500">
-                  CMVR 1989 Rule 115(7). Periodic emission compliance certification.
-                </p>
-              </div>
-
-              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-900">Registration / Fitness</span>
-                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono font-semibold border border-indigo-200">
-                    Statutory
-                  </span>
-                </div>
-                <div className="text-slate-700 text-[11px]">
-                  15-Yr Private Renewal / Transport Fitness
-                </div>
-                <p className="text-[10px] text-slate-500">
-                  MVA 1988 Sec 41(8) & CMVR 52 (Private) vs CMVR 62 (Transport). Age alone is not an automatic violation.
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Evaluation Presets */}
-      <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-sky-600" />
-          <span className="text-xs font-semibold text-slate-800">Quick Test Scenarios:</span>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => loadPreset('compliant_car')}
-            className="px-2.5 py-1 text-xs rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 font-medium transition-colors"
-          >
-            ✓ Compliant Car (M1)
-          </button>
-          <button
-            type="button"
-            onClick={() => loadPreset('compliant_2w')}
-            className="px-2.5 py-1 text-xs rounded-lg bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100 font-medium transition-colors"
-          >
-            ✓ 2-Wheeler (1.2mm compliant under 0.8mm rule)
-          </button>
-          <button
-            type="button"
-            onClick={() => loadPreset('cmvr_tyre_violation')}
-            className="px-2.5 py-1 text-xs rounded-lg bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 font-medium transition-colors"
-          >
-            ⚠ CMVR 95 Car Tyre Violation (&lt;1.6mm)
-          </button>
-          <button
-            type="button"
-            onClick={() => loadPreset('critical_brake_wear')}
-            className="px-2.5 py-1 text-xs rounded-lg bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 font-medium transition-colors"
-          >
-            ⚠ Critical Brake Wear (&lt;2.0mm Advisory)
-          </button>
-          <button
-            type="button"
-            onClick={() => loadPreset('high_mileage')}
-            className="px-2.5 py-1 text-xs rounded-lg bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200 font-medium transition-colors"
-          >
-            ⏱ Unrenewed &gt;15 Yr Reg (CMVR 52)
-          </button>
+        <div>
+          <h1 className="ui-page-title">
+            Vehicle Safety Assessment
+          </h1>
+          <p className="ui-secondary mt-1">
+            Evaluate important vehicle safety conditions and identify potential maintenance concerns.
+          </p>
         </div>
       </div>
 
-      {/* Main Grid: Assessment Form & Results */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Input Form (7 cols) */}
-        <form onSubmit={handleSubmit} className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-6">
-          <div className="border-b border-slate-100 pb-3 flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Sliders className="w-4 h-4 text-sky-600" />
-                Vehicle Specifications & Physical Wear Inputs
-              </h2>
-              <p className="text-[11px] text-slate-500">
-                Input measured physical attributes. The evaluation engine applies category-specific statutory rules and advisory bounds.
-              </p>
-            </div>
-            {result && (
-              <button
-                type="button"
-                onClick={resetForm}
-                className="text-xs text-slate-500 hover:text-slate-800 flex items-center gap-1 font-medium"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset
-              </button>
-            )}
-          </div>
+      {/* Main 2-Column Grid */}
+      <div className="grid grid-cols-1 2xl:grid-cols-12 gap-6 items-start">
+        {/* Left Column: Vehicle Information Card */}
+        <div className="2xl:col-span-5 ui-card space-y-5">
+          <h2 className="ui-section-title">
+            1. Vehicle details
+          </h2>
 
-          {/* Section 1: Vehicle Identity & Category */}
-          <div className="space-y-3">
-            <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wider font-mono">
-              1. Vehicle Profile & CMVR Classification
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <form onSubmit={handleAssess} className="space-y-4">
+            {/* Make & Model Inputs */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  CMVR Vehicle Category <span className="text-rose-500">*</span>
+                <label htmlFor="veh-make" className="ui-label">
+                  Vehicle Make <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="veh-make"
+                  type="text"
+                  value={vehicleMake}
+                  onChange={(e) => setVehicleMake(e.target.value)}
+                  placeholder="e.g. Maruti Suzuki, Tata"
+                  className="ui-control"
+                  required
+                />
+              </div>
+
+              <div>
+                <label htmlFor="veh-model" className="ui-label">
+                  Vehicle Model <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="veh-model"
+                  type="text"
+                  value={vehicleModel}
+                  onChange={(e) => setVehicleModel(e.target.value)}
+                  placeholder="e.g. Swift VXi, Nexon"
+                  className="ui-control"
+                  required
+                />
+              </div>
+            </div>
+
+            {/* Row 2: Category & Age */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="veh-category" className="ui-label">
+                  Vehicle Category <span className="text-rose-500">*</span>
                 </label>
                 <select
+                  id="veh-category"
                   value={vehicleCategory}
                   onChange={(e) => setVehicleCategory(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-sky-500 focus:outline-none bg-white font-medium"
+                  className="ui-control"
+                  required
                 >
-                  <option value="M1_passenger_car">Passenger Car (Category M1) — 1.6 mm Tyre Limit</option>
-                  <option value="L_two_three_wheeler">Two/Three-Wheeler (Category L) — 0.8 mm Tyre Limit</option>
-                  <option value="commercial_transport">Commercial Transport — 1.6 mm & Annual Fitness (CMVR 62)</option>
-                  <option value="unknown">Unknown Category (Requires Explicit Verification)</option>
+                  <option value="">Select vehicle category</option>
+                  <option value="M1_passenger_car">Passenger Car (M1)</option>
+                  <option value="L_two_three_wheeler">Two/Three-Wheeler (L)</option>
+                  <option value="commercial_transport">Commercial Transport</option>
                 </select>
-                <span className="text-[10px] text-slate-400">
-                  {vehicleCategory === 'L_two_three_wheeler' ? 'Statutory tyre floor under CMVR Rule 95 is 0.8 mm' : 'Statutory tyre floor under CMVR Rule 95 is 1.6 mm'}
-                </span>
               </div>
 
               <div>
-                <label htmlFor="vehicle-make" className="block text-xs font-medium text-slate-700 mb-1">Make / Brand</label>
-                <input
-                  id="vehicle-make"
-                  type="text"
-                  value={make}
-                  onChange={(e) => setMake(e.target.value)}
-                  required
-                  placeholder="e.g. Maruti Suzuki, Tata, Hero"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-sky-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="vehicle-model" className="block text-xs font-medium text-slate-700 mb-1">Model / Variant</label>
-                <input
-                  id="vehicle-model"
-                  type="text"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  required
-                  placeholder="e.g. Swift VXi, Nexon XZ, Splendor"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-sky-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="vehicle-year" className="block text-xs font-medium text-slate-700 mb-1">Year of Manufacture</label>
-                <input
-                  id="vehicle-year"
-                  type="number"
-                  min="1970"
-                  max="2030"
-                  value={year}
-                  onChange={(e) => setYear(Number(e.target.value))}
-                  required
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-sky-500 focus:outline-none"
-                />
-                <span className="text-[10px] text-slate-400">
-                  {new Date().getFullYear() - year >= 15 ? '⚠️ Age ≥ 15 years: CMVR Rule 52 registration renewal applies' : 'Current age: ' + (new Date().getFullYear() - year) + ' years'}
-                </span>
-              </div>
-
-              <div className="sm:col-span-2">
-                <label htmlFor="vehicle-odometer" className="block text-xs font-medium text-slate-700 mb-1">Odometer Reading (km)</label>
-                <input
-                  id="vehicle-odometer"
-                  type="number"
-                  min="0"
-                  max="1000000"
-                  value={odometerKm}
-                  onChange={(e) => setOdometerKm(Number(e.target.value))}
-                  required
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-sky-500 focus:outline-none"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Section 2: Physical Wear Measurements with Category-Specific Gauges */}
-          <div className="space-y-4 pt-2 border-t border-slate-100">
-            <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wider font-mono flex items-center justify-between">
-              <span>2. Critical Mechanical Wear Measurements</span>
-              <span className="text-[10px] text-indigo-600 font-normal">Physical gauge readings</span>
-            </h3>
-
-            {/* Tyre Tread Depth */}
-            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/90 space-y-2">
-              <div className="flex items-center justify-between">
-                <div>
-                  <label className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                    Tyre Non-Skid Depth (NSD)
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-semibold border border-rose-200">
-                      CMVR Rule 95 Statutory
-                    </span>
-                  </label>
-                  <p className="text-[11px] text-slate-500">
-                    Statutory limit for {vehicleCategory === 'L_two_three_wheeler' ? '2/3-Wheelers (Category L)' : 'Passenger Cars (Category M1)'}: <strong className="text-rose-700">{statTyreLimit.toFixed(1)} mm</strong>. Advisory wear buffer: <strong className="text-amber-700">{advisoryTyreLimit.toFixed(1)} mm</strong>.
-                  </p>
-                </div>
-                <div className="text-right">
-                  <span className={`text-base font-extrabold font-mono ${tyreTreadMm < statTyreLimit ? 'text-rose-600' : tyreTreadMm < advisoryTyreLimit ? 'text-amber-600' : 'text-emerald-600'}`}>
-                    {tyreTreadMm.toFixed(1)} mm
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <input
-                  type="range"
-                  min="0.0"
-                  max="10.0"
-                  step="0.1"
-                  value={tyreTreadMm}
-                  onChange={(e) => setTyreTreadMm(Number(e.target.value))}
-                  className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-sky-600"
-                />
-                <input
-                  type="number"
-                  min="0.0"
-                  max="25.0"
-                  step="0.1"
-                  value={tyreTreadMm}
-                  onChange={(e) => setTyreTreadMm(Number(e.target.value))}
-                  className="w-20 px-2 py-1 text-xs border border-slate-300 rounded-lg text-right font-mono"
-                />
-              </div>
-
-              <div className="flex justify-between text-[10px] text-slate-400 font-mono">
-                <span className="text-rose-600 font-semibold">0.0 mm (Bald)</span>
-                <span className="text-rose-600 font-semibold">▲ {statTyreLimit.toFixed(1)} mm (CMVR 95 Limit)</span>
-                <span className="text-amber-600 font-semibold">{advisoryTyreLimit.toFixed(1)} mm (Advisory)</span>
-                <span className="text-emerald-600 font-semibold">8.0 mm (New)</span>
-              </div>
-            </div>
-
-            {/* Brake Pad Thickness */}
-            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/90 space-y-2">
-              <div className="flex items-center justify-between">
-                <div>
-                  <label className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                    Brake Pad Lining Thickness
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold border border-amber-200">
-                      Advisory OEM Guideline
-                    </span>
-                  </label>
-                  <p className="text-[11px] text-slate-500">
-                    Industry discard limit: <strong className="text-rose-700">&lt; 2.0 mm</strong>. Advisory window: <strong className="text-amber-700">2.0–3.5 mm</strong>. (Note: CMVR Rule 96 prescribes stopping performance, not a statutory lining thickness).
-                  </p>
-                </div>
-                <div className="text-right">
-                  <span className={`text-base font-extrabold font-mono ${brakePadMm < 2.0 ? 'text-rose-600' : brakePadMm < 3.5 ? 'text-amber-600' : 'text-emerald-600'}`}>
-                    {brakePadMm.toFixed(1)} mm
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <input
-                  type="range"
-                  min="0.5"
-                  max="14.0"
-                  step="0.1"
-                  value={brakePadMm}
-                  onChange={(e) => setBrakePadMm(Number(e.target.value))}
-                  className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-sky-600"
-                />
-                <input
-                  type="number"
-                  min="0.0"
-                  max="20.0"
-                  step="0.1"
-                  value={brakePadMm}
-                  onChange={(e) => setBrakePadMm(Number(e.target.value))}
-                  className="w-20 px-2 py-1 text-xs border border-slate-300 rounded-lg text-right font-mono"
-                />
-              </div>
-
-              <div className="flex justify-between text-[10px] text-slate-400 font-mono">
-                <span className="text-rose-600 font-semibold">0.5 mm (Backing plate hazard)</span>
-                <span className="text-rose-600 font-semibold">▲ 2.0 mm (OEM Discard)</span>
-                <span className="text-amber-600 font-semibold">3.5 mm (Advisory Window)</span>
-                <span className="text-emerald-600 font-semibold">12.0 mm (New)</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Section 3: Maintenance & History */}
-          <div className="space-y-3 pt-2 border-t border-slate-100">
-            <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wider font-mono">
-              3. Service History & Incident Records
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Documented Authorized Service Records
+                <label htmlFor="veh-age" className="ui-label">
+                  Vehicle Age (years) <span className="text-rose-500">*</span>
                 </label>
                 <input
+                  id="veh-age"
                   type="number"
                   min="0"
-                  max="50"
+                  max="40"
+                  value={vehicleAge}
+                  onChange={(e) => setVehicleAge(e.target.value === '' ? '' : Number(e.target.value))}
+                  className="ui-control font-mono"
+                  required
+                />
+                <p className="ui-secondary mt-1">Vehicles over 15 years old receive the existing age-related warning.</p>
+              </div>
+            </div>
+
+            {/* User-reported maintenance and incident history */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="veh-service-records" className="ui-label">
+                  Service Records <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="veh-service-records"
+                  type="number"
+                  min="0"
+                  step="1"
                   value={serviceRecordsCount}
-                  onChange={(e) => setServiceRecordsCount(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                  onChange={(e) => setServiceRecordsCount(e.target.value === '' ? '' : Number(e.target.value))}
+                  placeholder="Enter a count"
+                  className="ui-control font-mono"
+                  required
                 />
-                <span className="text-[10px] text-slate-400">Maintains preventative fluid & belt replacement trail</span>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Past Reported Structural Accidents
+                <label htmlFor="veh-accidents" className="ui-label">
+                  Past Accidents <span className="text-rose-500">*</span>
                 </label>
                 <input
+                  id="veh-accidents"
                   type="number"
                   min="0"
-                  max="20"
+                  step="1"
                   value={pastAccidentsCount}
-                  onChange={(e) => setPastAccidentsCount(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                  onChange={(e) => setPastAccidentsCount(e.target.value === '' ? '' : Number(e.target.value))}
+                  placeholder="Enter a count"
+                  className="ui-control font-mono"
+                  required
                 />
-                <span className="text-[10px] text-slate-400">Flags potential structural chassis alignment concerns</span>
               </div>
             </div>
-          </div>
 
-          {/* Section 4: Indian Statutory Compliance Checks (Self-Reported) */}
-          <div className="space-y-3 pt-2 border-t border-slate-100">
-            <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wider font-mono flex items-center justify-between">
-              <span>4. Indian Statutory Document Status (Self-Reported)</span>
-              <span className="text-[10px] text-amber-700 font-mono font-medium">Not verified against Parivahan/VAHAN</span>
-            </h3>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {/* PUC */}
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                <span className="text-xs font-semibold text-slate-800 block">Valid PUC</span>
-                <span className="text-[10px] text-slate-500 block mb-2">CMVR Rule 115(7)</span>
-                <select
-                  value={pucValid === null ? 'unknown' : pucValid ? 'yes' : 'no'}
-                  onChange={(e) => setPucValid(e.target.value === 'unknown' ? null : e.target.value === 'yes')}
-                  className="w-full text-xs p-1.5 border border-slate-300 rounded-lg bg-white"
-                >
-                  <option value="yes">Yes (Self-Reported Active)</option>
-                  <option value="no">No (Expired / Lapsed)</option>
-                  <option value="unknown">Not Provided (Unverified)</option>
-                </select>
-              </div>
-
-              {/* Insurance */}
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                <span className="text-xs font-semibold text-slate-800 block">Valid Insurance</span>
-                <span className="text-[10px] text-slate-500 block mb-2">MVA 1988 Sec 146</span>
-                <select
-                  value={insuranceValid === null ? 'unknown' : insuranceValid ? 'yes' : 'no'}
-                  onChange={(e) => setInsuranceValid(e.target.value === 'unknown' ? null : e.target.value === 'yes')}
-                  className="w-full text-xs p-1.5 border border-slate-300 rounded-lg bg-white"
-                >
-                  <option value="yes">Yes (Self-Reported Active)</option>
-                  <option value="no">No (Expired / Lapsed)</option>
-                  <option value="unknown">Not Provided (Unverified)</option>
-                </select>
-              </div>
-
-              {/* Fitness / Registration Renewal */}
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                <span className="text-xs font-semibold text-slate-800 block">Reg. Renewal / Fitness</span>
-                <span className="text-[10px] text-slate-500 block mb-2">CMVR Rule 52 / 62</span>
-                <select
-                  value={fitnessValid === null ? 'unknown' : fitnessValid ? 'yes' : 'no'}
-                  onChange={(e) => setFitnessValid(e.target.value === 'unknown' ? null : e.target.value === 'yes')}
-                  className="w-full text-xs p-1.5 border border-slate-300 rounded-lg bg-white"
-                >
-                  <option value="unknown">Not Provided (Unverified)</option>
-                  <option value="yes">Yes (Renewed / Active)</option>
-                  <option value="no">No (Expired / Lapsed)</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Section 5: Mandatory Legal Disclaimer Acknowledgment */}
-          <div className="p-4 bg-sky-50 border border-sky-200 rounded-xl space-y-2">
-            <div className="flex items-start gap-2.5">
+            {/* Odometer Mileage */}
+            <div>
+              <label htmlFor="veh-odometer" className="ui-label">
+                Odometer Mileage (km) <span className="text-rose-500">*</span>
+              </label>
               <input
-                id="disclaimer-checkbox"
+                id="veh-odometer"
+                type="number"
+                min="0"
+                max="1000000"
+                value={odometerKm}
+                onChange={(e) => setOdometerKm(e.target.value === '' ? '' : Number(e.target.value))}
+                placeholder="Enter odometer reading"
+                className="ui-control font-mono"
+                required
+              />
+            </div>
+
+            <section className="space-y-3 border-t border-slate-200 pt-5">
+              <div>
+                <h3 className="ui-card-title">2. Safety inspection inputs</h3>
+                <p className="ui-secondary mt-1">Enter measured values when available. Document statuses are self-reported and are not independently verified.</p>
+              </div>
+
+            {/* Key Document Status Section */}
+            <div>
+              <p className="ui-label">Document status</p>
+              <div className="grid grid-cols-3 gap-2.5">
+                {/* PUC Certificate */}
+                <button
+                  type="button"
+                  aria-label={`Set PUC certificate status: ${pucValid === null ? 'not provided' : pucValid ? 'reported valid' : 'reported expired'}`}
+                  onClick={() => setPucValid(pucValid === null ? true : pucValid ? false : null)}
+                  className="min-h-12 p-3 bg-white border border-slate-200 rounded-xl text-left space-y-1 hover:border-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 cursor-pointer"
+                >
+                  <span className="text-sm font-semibold text-slate-700 block truncate">
+                    PUC Certificate
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${pucValid === null ? 'bg-slate-300' : pucValid ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+                    <span className="text-sm font-bold text-slate-800">
+                      {pucValid === null ? 'Not provided' : pucValid ? 'Reported valid' : 'Reported expired'}
+                    </span>
+                  </div>
+                  <span className="text-xs text-slate-500 block">
+                    {pucValid === null ? 'Click to report status' : 'Self-reported · Not verified'}
+                  </span>
+                </button>
+
+                {/* Insurance */}
+                <button
+                  type="button"
+                  aria-label={`Set insurance status: ${insuranceValid === null ? 'not provided' : insuranceValid ? 'reported valid' : 'reported expired'}`}
+                  onClick={() => setInsuranceValid(insuranceValid === null ? true : insuranceValid ? false : null)}
+                  className="min-h-12 p-3 bg-white border border-slate-200 rounded-xl text-left space-y-1 hover:border-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 cursor-pointer"
+                >
+                  <span className="text-sm font-semibold text-slate-700 block truncate">
+                    Insurance
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${insuranceValid === null ? 'bg-slate-300' : insuranceValid ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+                    <span className="text-sm font-bold text-slate-800">
+                      {insuranceValid === null ? 'Not provided' : insuranceValid ? 'Reported valid' : 'Reported expired'}
+                    </span>
+                  </div>
+                  <span className="text-xs text-slate-500 block">
+                    {insuranceValid === null ? 'Click to report status' : 'Self-reported · Not verified'}
+                  </span>
+                </button>
+
+                {/* Fitness Certificate */}
+                <button
+                  type="button"
+                  aria-label={`Set fitness certificate status: ${fitnessValid === null ? 'not provided' : fitnessValid ? 'reported valid' : 'reported expired'}`}
+                  onClick={() => setFitnessValid(fitnessValid === true ? false : fitnessValid === false ? null : true)}
+                  className="min-h-12 p-3 bg-white border border-slate-200 rounded-xl text-left space-y-1 hover:border-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 cursor-pointer"
+                >
+                  <span className="text-sm font-semibold text-slate-700 block truncate">
+                    Fitness Certificate
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${fitnessValid === true ? 'bg-emerald-500' : fitnessValid === false ? 'bg-rose-500' : 'bg-slate-300'}`} />
+                    <span className="text-sm font-bold text-slate-600">
+                      {fitnessValid === true ? 'Reported valid' : fitnessValid === false ? 'Reported expired' : 'Not provided'}
+                    </span>
+                  </div>
+                  <span className="text-xs text-slate-500 block">
+                    {fitnessValid === null ? 'Click to report status' : 'Self-reported · Not verified'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Optional Measured Wear Inputs Toggle */}
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedWear(!showAdvancedWear)}
+                className="ui-button ui-button-outline"
+              >
+                <Sliders className="w-4 h-4" />
+                <span>{showAdvancedWear ? 'Hide measured wear fields' : 'Show measured wear fields'}</span>
+              </button>
+
+              {showAdvancedWear && (
+                <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <div>
+                    <label htmlFor="veh-tyre-tread" className="ui-label">
+                      Tyre tread depth (mm)
+                    </label>
+                    <div className="mb-1 flex justify-end">
+                      <span className="font-mono font-bold text-blue-700">
+                        {tyreTreadMm === null ? 'Not measured' : `${tyreTreadMm.toFixed(1)} mm`}
+                      </span>
+                    </div>
+                    <input
+                      id="veh-tyre-tread"
+                      type="number"
+                      min="0"
+                      max="20"
+                      step="0.1"
+                      value={tyreTreadMm ?? ''}
+                      onChange={(e) => setTyreTreadMm(e.target.value === '' ? null : Number(e.target.value))}
+                      placeholder="Leave blank if unknown"
+                      className="ui-control"
+                    />
+                    <p className="ui-secondary mt-1">Leave blank if unknown. Reference: 1.6 mm for passenger cars; category-specific standards may differ.</p>
+                  </div>
+
+                  <div>
+                    <label htmlFor="veh-brake-thickness" className="ui-label">
+                      Brake lining thickness (mm)
+                    </label>
+                    <div className="mb-1 flex justify-end">
+                      <span className="font-mono font-bold text-blue-700">
+                        {brakePadMm === null ? 'Not measured' : `${brakePadMm.toFixed(1)} mm`}
+                      </span>
+                    </div>
+                    <input
+                      id="veh-brake-thickness"
+                      type="number"
+                      min="0"
+                      max="25"
+                      step="0.1"
+                      value={brakePadMm ?? ''}
+                      onChange={(e) => setBrakePadMm(e.target.value === '' ? null : Number(e.target.value))}
+                      placeholder="Leave blank if unknown"
+                      className="ui-control"
+                    />
+                    <p className="ui-secondary mt-1">Below 2 mm is critical; below 3 mm indicates a replacement recommendation.</p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Error Message */}
+            {errorMsg && (
+              <div role="alert" className="ui-state ui-state-error flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            {/* Disclaimer Checkbox */}
+            <label className="flex items-start gap-2.5 cursor-pointer pt-1">
+              <input
                 type="checkbox"
                 checked={disclaimerAck}
                 onChange={(e) => setDisclaimerAck(e.target.checked)}
-                className="mt-1 h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                className="mt-1 w-4 h-4 rounded text-blue-600 border-slate-300 focus:ring-blue-500"
               />
-              <label htmlFor="disclaimer-checkbox" className="text-xs text-sky-950 leading-relaxed cursor-pointer select-none">
-                <strong className="text-sky-900">Mandatory Statutory & Advisory Acknowledgment:</strong> I understand that this module provides a preliminary, rule-based engineering estimate derived from self-reported parameters. It does <em>not</em> constitute a physical vehicle inspection, an RTO roadworthiness certification, or a structural crashworthiness guarantee. Document statuses have not been verified against official government registries.
-              </label>
+              <span className="ui-secondary">
+                I acknowledge that this assessment is a preliminary, rule-based analysis based on my provided information and not an official inspection or certification.
+              </span>
+            </label>
+
+            {/* Assess Vehicle Primary Button */}
+            <button
+              type="submit"
+              disabled={loading}
+              aria-busy={loading}
+              className="ui-button ui-button-primary w-full"
+            >
+              {loading ? (
+                <>
+                  <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  <span>Evaluating Vehicle...</span>
+                </>
+              ) : (
+                <>
+                  <Shield className="w-5 h-5" />
+                  <span>Assess Vehicle Safety</span>
+                </>
+              )}
+            </button>
+            </section>
+          </form>
+
+          {/* Standards & Guidelines Accordion Toggle */}
+          <div className="pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setShowStandardsModal(!showStandardsModal)}
+              className="w-full flex items-center justify-between text-xs sm:text-sm font-semibold text-slate-700 hover:text-blue-600 py-2 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-slate-400" />
+                <span>Standards & Guidelines</span>
+              </div>
+              <ChevronRight className={`w-4 h-4 text-slate-400 transition-transform ${showStandardsModal ? 'rotate-90' : ''}`} />
+            </button>
+
+            {showStandardsModal && standardsError && (
+              <div role="alert" className="mt-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800">
+                <p className="font-semibold">Vehicle standards could not be loaded.</p>
+                <p className="mt-1">{standardsError}</p>
+              </div>
+            )}
+
+            {showStandardsModal && standards && (
+              <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2.5 text-sm text-slate-700">
+                <p className="font-semibold text-slate-900">
+                  Safety reference guidance
+                </p>
+                <ul className="space-y-2 list-disc pl-4">
+                  <li><strong className="text-slate-700">CMVR Rule 95(3)(iv):</strong> Min tyre depth 1.6 mm (M1 cars) / 0.8 mm (2W/3W).</li>
+                  <li><strong className="text-slate-700">AIS-061:</strong> Below 2 mm is critical; below 3 mm indicates a replacement recommendation.</li>
+                  <li><strong className="text-slate-700">CMVR Rule 115(7):</strong> Mandatory Pollution Under Control (PUC) certificate.</li>
+                  <li><strong className="text-slate-700">MVA 1988 Sec 146:</strong> Mandatory Third-Party Motor Insurance.</li>
+                  <li><strong className="text-slate-700">CMVR Rule 62:</strong> Mandatory fitness certificate for transport/commercial vehicles.</li>
+                </ul>
+                <div className="ui-secondary border-t border-slate-200 pt-2">
+                  Registry version: {standards.version}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right Column: Assessment Result Card */}
+        <div id="assessment-result-panel" className="2xl:col-span-7 ui-card space-y-5">
+          {result ? (
+            <>
+          {/* Header Row */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-4">
+            <h2 className="ui-section-title flex items-center gap-2">
+              <Shield className="w-5 h-5 text-blue-600" />
+              <span>3. Assessment result</span>
+            </h2>
+            <div className="flex flex-wrap items-center gap-3 text-sm text-slate-500">
+              <span>Assessment ID: {result.id.slice(0, 13)}</span>
+              <span className="hidden sm:inline">|</span>
+              <span className="flex items-center gap-1">
+                <Calendar className="w-3.5 h-3.5" />
+                <span>{new Date(result.created_at).toLocaleDateString('en-GB', {
+                  day: '2-digit',
+                  month: 'short',
+                  year: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}</span>
+              </span>
             </div>
           </div>
 
-          {errorMsg && (
-            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+          {/* Metric Overview Row (Gauge + Tier + Counters) */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
+            {/* SVG Circular Score Gauge */}
+            <div className="md:col-span-3 flex flex-col items-center justify-center rounded-xl bg-slate-50 p-4">
+              <div className="relative w-28 h-28 flex items-center justify-center">
+                <svg className="w-full h-full transform -rotate-90" viewBox="0 0 90 90">
+                  <circle
+                    cx="45"
+                    cy="45"
+                    r={radius}
+                    stroke="currentColor"
+                    strokeWidth="8"
+                    className="text-slate-100"
+                    fill="transparent"
+                  />
+                  <circle
+                    cx="45"
+                    cy="45"
+                    r={radius}
+                    stroke="currentColor"
+                    strokeWidth="8"
+                    strokeDasharray={circumference}
+                    strokeDashoffset={strokeDashoffset}
+                    strokeLinecap="round"
+                    className={`transition-all duration-700 ease-out ${
+                      score >= 80 ? 'text-emerald-500' : score >= 60 ? 'text-blue-500' : score >= 40 ? 'text-amber-500' : 'text-rose-500'
+                    }`}
+                    fill="transparent"
+                  />
+                </svg>
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                  <span className="text-2xl font-black text-slate-900 tracking-tight leading-none font-mono">
+                    {result.preliminary_score.toFixed(1)}
+                  </span>
+                  <span className="text-xs text-slate-500 uppercase font-semibold mt-0.5">
+                    / 100
+                  </span>
+                </div>
+              </div>
+              <span className="text-sm font-semibold text-slate-700 mt-1">Preliminary score</span>
+            </div>
+
+            {/* Risk Tier Badge & Description */}
+            <div className="md:col-span-4 space-y-2 py-2 md:px-4 text-center md:text-left">
+              <StatusBadge
+                status={`${result.risk_tier} risk`}
+                variant={result.risk_tier === 'Low' ? 'success' : result.risk_tier === 'Moderate' ? 'info' : result.risk_tier === 'High' ? 'warning' : 'danger'}
+              />
+              <p className="ui-body">
+                {result.make} {result.model} ({result.year})
+              </p>
+            </div>
+
+            {/* Violation / Advisory Counts */}
+            <div className="md:col-span-5 grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <span className="font-mono font-bold text-rose-700">{statutoryCount}</span>
+                <span className="ui-secondary">Statutory violations</span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <span className="font-mono font-bold text-amber-700">{advisoryCount}</span>
+                <span className="ui-secondary">Advisories</span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <span className="font-mono font-bold text-slate-700">{unverifiedCount}</span>
+                <span className="ui-secondary">Unverified items</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Key Findings Section */}
+          <div className="space-y-3 pt-1">
+            <h3 className="ui-card-title flex items-center gap-2">
+              <FileText className="w-4 h-4 text-blue-600" />
+              <span>Key Findings</span>
+            </h3>
+
+            {result.critical_warnings.length > 0 && (
+              <div className="ui-state ui-state-error space-y-2">
+                <p className="font-semibold">Critical warnings</p>
+                <ul className="list-disc space-y-1 pl-5">
+                  {result.critical_warnings.map((warning, idx) => <li key={`critical-${idx}`}>{warning}</li>)}
+                </ul>
+              </div>
+            )}
+
+            {/* Statutory Violations */}
+            {result.statutory_violations.length > 0 && (
+              result.statutory_violations.map((violation, idx) => (
+                <div key={`viol-${idx}`} className="ui-state ui-state-error flex items-start gap-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+                    <span>{violation}</span>
+                  </div>
+                </div>
+              ))
+            )}
+
+            {/* Advisory Warnings */}
+            {result.advisory_warnings.length > 0 && (
+              result.advisory_warnings.map((advisory, idx) => (
+                <div key={`adv-${idx}`} className="ui-state ui-state-loading flex items-start gap-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                    <span>{advisory}</span>
+                  </div>
+                </div>
+              ))
+            )}
+
+            {result.statutory_violations.length === 0 && (
+              <div className="ui-state flex items-start gap-2.5">
+                <div className="flex items-center gap-2.5">
+                  <Info className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span>No statutory violations were returned. This is not a certification; unreported items remain unverified.</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {(result.missing_unverified_attributes.length > 0 || result.data_completeness || result.document_verification_source) && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {result.missing_unverified_attributes.length > 0 && (
+                <div className="ui-state ui-state-loading md:col-span-2">
+                  <p className="font-semibold">Unverified or missing information</p>
+                  <ul className="mt-1 list-disc space-y-1 pl-5">
+                    {result.missing_unverified_attributes.map((attribute, idx) => <li key={`unverified-${idx}`}>{attribute}</li>)}
+                  </ul>
+                </div>
+              )}
+              {result.data_completeness && (
+                <div className="ui-state">
+                  <p className="ui-secondary">Data completeness</p>
+                  <p className="mt-1 font-semibold text-slate-800">{result.data_completeness}</p>
+                </div>
+              )}
+              {result.document_verification_source && (
+                <div className="ui-state">
+                  <p className="ui-secondary">Document verification source</p>
+                  <p className="mt-1 font-semibold text-slate-800">{result.document_verification_source}</p>
+                </div>
+              )}
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3 px-4 rounded-xl font-bold text-xs uppercase tracking-wider text-white bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 shadow-md shadow-sky-600/20 disabled:opacity-50 transition-all flex items-center justify-center gap-2"
-          >
-            {loading ? (
-              <>
-                <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                <span>Evaluating Parameters...</span>
-              </>
+          {/* Parameter Audit */}
+          <div className="space-y-3 pt-1">
+            <h3 className="ui-card-title flex items-center gap-2">
+              <Shield className="w-4 h-4 text-blue-600" />
+              <span>Inspection findings</span>
+            </h3>
+
+            {result.parameter_breakdown.length > 0 ? (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+                {result.parameter_breakdown.map((item, idx) => (
+                  <article key={`${item.parameter}-${idx}`} className="ui-state space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h4 className="font-semibold text-slate-900">{item.parameter}</h4>
+                        <p className="ui-secondary mt-1">
+                          Measured: <span className="font-medium text-slate-700">{String(item.measured_value)}</span>
+                        </p>
+                      </div>
+                      <StatusBadge
+                        status={item.status}
+                        variant={item.status === 'compliant' ? 'success' : item.status === 'warning' ? 'warning' : item.status === 'violation' ? 'danger' : 'neutral'}
+                      />
+                    </div>
+                    {item.finding && <p className="ui-body">{item.finding}</p>}
+                    {item.recommendation && (
+                      <div className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">
+                        <span className="font-semibold">Recommendation: </span>{item.recommendation}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-2 text-sm text-slate-600">
+                      <span>{item.statutory_reference}</span>
+                      <span>{item.is_statutory ? 'Statutory' : 'Advisory'} · Deduction: {item.deduction_applied}</span>
+                    </div>
+                  </article>
+                ))}
+              </div>
             ) : (
-              <>
-                <Gauge className="w-4 h-4" />
-                <span>Calculate Safety Index & Audit Compliance</span>
-              </>
+              <div className="ui-state ui-state-empty">No parameter audit details were returned for this assessment.</div>
             )}
-          </button>
-        </form>
+          </div>
 
-        {/* Right Column: Results & Explainability (5 cols) */}
-        <div id="assessment-results-section" className="lg:col-span-5 space-y-4">
-          {!result ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center shadow-sm space-y-3">
-              <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center mx-auto text-slate-400">
-                <Gauge className="w-6 h-6" />
-              </div>
-              <h3 className="text-sm font-bold text-slate-800">No Assessment Run Yet</h3>
-              <p className="text-xs text-slate-500 leading-relaxed">
-                Fill in the measured vehicle parameters on the left or select a Quick Test Scenario to see deterministic scoring, statutory violations, and explainable parameter audits.
+          {/* Optional Action: Link vehicle profile to corridor risk */}
+          {onApplyToRisk && (
+            <button
+              type="button"
+              onClick={() => onApplyToRisk(score)}
+              className="ui-button ui-button-outline w-full"
+            >
+              <span>Assess Corridor Risk with this Vehicle Profile ({score}/100)</span>
+              <ChevronRight className="w-4 h-4 text-blue-600" />
+            </button>
+          )}
+
+          {/* Important Notice Footer Box */}
+          <div className="ui-state ui-state-loading flex items-start gap-3">
+            <Info className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 leading-relaxed">
+              <span className="font-bold block text-sm">Important Notice</span>
+              <p className="ui-body">
+                {result.disclaimer_text}
               </p>
-              <div className="pt-2 text-left bg-slate-50 p-3.5 rounded-xl border border-slate-100 space-y-1.5 text-[11px] text-slate-600">
-                <div className="font-semibold text-slate-800 flex items-center gap-1">
-                  <Info className="w-3.5 h-3.5 text-sky-600" />
-                  Audited Phase 4 Engine Standards:
-                </div>
-                <ul className="list-disc pl-4 space-y-1 text-slate-500 text-[10px]">
-                  <li><strong>CMVR Rule 95(3)(iv)</strong> non-skid tyre tread limit: 1.6 mm (M1 car) vs 0.8 mm (2/3W L).</li>
-                  <li><strong>Manufacturer Practice</strong>: &lt; 2.0 mm brake friction wear discard guideline.</li>
-                  <li>Age, mileage, and accident rate degradation.</li>
-                  <li>Explicit audit of missing / unverified attributes (zero false assumptions).</li>
-                </ul>
-              </div>
+              <p className="ui-secondary">
+                This preliminary rule-based assessment is not an official inspection, certification, or legal approval.
+              </p>
+              {result.legal_disclaimer_version && (
+                <p className="ui-secondary">Disclaimer version: {result.legal_disclaimer_version}</p>
+              )}
             </div>
+          </div>
+            </>
           ) : (
-            <div className="space-y-4 animate-in fade-in duration-300">
-              {/* Score Card */}
-              <div className={`p-5 rounded-2xl border shadow-xs ${
-                result.risk_tier === 'Critical'
-                  ? 'bg-rose-50/70 border-rose-200'
-                  : result.risk_tier === 'High'
-                  ? 'bg-amber-50/70 border-amber-200'
-                  : result.risk_tier === 'Moderate'
-                  ? 'bg-amber-50/40 border-amber-200'
-                  : 'bg-emerald-50/70 border-emerald-200'
-              }`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs uppercase font-mono tracking-wider font-bold text-slate-600">
-                    Preliminary Safety Index
-                  </span>
-                  <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold font-mono ${
-                    result.risk_tier === 'Critical'
-                      ? 'bg-rose-600 text-white'
-                      : result.risk_tier === 'High'
-                      ? 'bg-amber-600 text-white'
-                      : result.risk_tier === 'Moderate'
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-emerald-600 text-white'
-                  }`}>
-                    {result.risk_tier} Risk
-                  </span>
-                </div>
-
-                <div className="mt-3 flex items-baseline gap-2">
-                  <span className={`text-4xl font-extrabold font-mono tracking-tight ${
-                    result.risk_tier === 'Critical'
-                      ? 'text-rose-700'
-                      : result.risk_tier === 'High'
-                      ? 'text-amber-700'
-                      : result.risk_tier === 'Moderate'
-                      ? 'text-amber-700'
-                      : 'text-emerald-700'
-                  }`}>
-                    {result.preliminary_score.toFixed(1)}
-                  </span>
-                  <span className="text-xs font-semibold text-slate-500">/ 100</span>
-                </div>
-
-                <p className="text-xs text-slate-600 mt-2 leading-relaxed">
-                  Vehicle: <strong className="text-slate-900">{result.make} {result.model} ({result.year})</strong> · Category: <strong className="text-slate-900 font-mono text-[11px]">{result.vehicle_category}</strong> with <strong className="text-slate-900">{result.odometer_km.toLocaleString()} km</strong>.
-                </p>
-
-                <div className="mt-3 pt-3 border-t border-slate-200/80 flex items-center justify-between text-[11px] text-slate-600">
-                  <span>Data Completeness:</span>
-                  <span className="font-semibold text-slate-800">{result.data_completeness}</span>
-                </div>
-                <div className="mt-1 flex items-center justify-between text-[11px] text-slate-600">
-                  <span>Document Source:</span>
-                  <span className="font-mono text-[10px] text-amber-800 font-semibold">{result.document_verification_source}</span>
-                </div>
-
-                {onApplyToRisk && (
-                  <div className="mt-4 pt-3 border-t border-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => onApplyToRisk(result.preliminary_score)}
-                      className="w-full py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <ShieldAlert className="w-4 h-4 text-indigo-200" />
-                      <span>Assess Corridor Risk with this Vehicle Profile ({result.preliminary_score.toFixed(1)}/100)</span>
-                    </button>
-                  </div>
-                )}
+            <div className="ui-state ui-state-empty flex flex-col items-center justify-center px-6 py-8">
+              <div className="w-11 h-11 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center mb-3">
+                <Shield className="w-7 h-7 text-blue-600" />
               </div>
-
-              {/* Critical Statutory Violations Banner */}
-              {result.statutory_violations.length > 0 && (
-                <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl space-y-2">
-                  <div className="flex items-center gap-2 text-rose-900 font-bold text-xs uppercase tracking-wider font-mono">
-                    <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
-                    <span>Statutory Law Violations Detected</span>
-                  </div>
-                  <ul className="space-y-1.5 pl-5 list-disc text-xs text-rose-950 font-medium">
-                    {result.statutory_violations.map((viol, idx) => (
-                      <li key={idx} className="leading-snug">{viol}</li>
-                    ))}
-                  </ul>
-                  <div className="text-[10px] text-rose-800 font-mono mt-1 pt-1 border-t border-rose-200/80">
-                    ⚠ Operating a motor vehicle in this state violates Central Motor Vehicles Rules and is punishable under the Motor Vehicles Act.
-                  </div>
-                </div>
-              )}
-
-              {/* Advisory Technical Warnings Banner */}
-              {result.advisory_warnings.length > 0 && (
-                <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-2">
-                  <div className="flex items-center gap-2 text-amber-900 font-bold text-xs uppercase tracking-wider font-mono">
-                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>Advisory Mechanical Warnings</span>
-                  </div>
-                  <ul className="space-y-1.5 pl-5 list-disc text-xs text-amber-950 font-medium">
-                    {result.advisory_warnings.map((adv, idx) => (
-                      <li key={idx} className="leading-snug">{adv}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Unverified / Missing Attributes Card */}
-              <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-xs space-y-2">
-                <div className="flex items-center gap-1.5 text-slate-800 font-bold text-xs">
-                  <HelpCircle className="w-4 h-4 text-slate-500" />
-                  <span>Unverified Physical & Electronic Attributes</span>
-                </div>
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  The following safety-critical systems were not verified in this self-reported assessment and require physical workshop inspection:
-                </p>
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {result.missing_unverified_attributes.map((attr, idx) => (
-                    <span
-                      key={idx}
-                      className="px-2 py-0.5 rounded text-[10px] bg-slate-100 text-slate-600 border border-slate-200 font-mono"
-                    >
-                      • {attr}
-                    </span>
-                  ))}
-                </div>
-              </div>
-
-              {/* Legal Disclaimer Box */}
-              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-[10px] text-slate-600 leading-relaxed">
-                <strong className="text-slate-800">Advisory Disclaimer:</strong> {result.disclaimer_text}
-                <div className="mt-1 font-mono text-slate-400 text-[9px]">
-                  Disclaimer Version: {result.legal_disclaimer_version} · ID: {result.id}
-                </div>
-              </div>
+              <h3 className="ui-card-title">Assessment result</h3>
+              <p className="ui-secondary mt-2 max-w-md">
+                Submit the inspection details to view the returned assessment. Unknown measurements and document statuses remain unverified.
+              </p>
             </div>
           )}
         </div>
       </div>
 
-      {/* Full-width Parameter Audit Breakdown Table (When result exists) */}
-      {result && result.parameter_breakdown && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <FileText className="w-4 h-4 text-sky-600" />
-                Comprehensive Parameter Audit & Legal Reference Breakdown
-              </h3>
-              <p className="text-xs text-slate-500">
-                Detailed explainability showing citations, compliance findings, recommendations, and point deductions for each vehicle factor.
-              </p>
-            </div>
-            <span className="text-xs font-mono text-slate-500">
-              Total Factors Audited: {result.parameter_breakdown.length}
-            </span>
+      {/* Assessment History Section */}
+      <div className="ui-card space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="ui-section-title flex items-center gap-2">
+              <History className="w-5 h-5 text-blue-600" />
+              <span>Assessment History</span>
+              <StatusBadge status={historyError ? 'Unavailable' : `${historyTotal} records`} variant={historyError ? 'danger' : 'info'} />
+            </h2>
+            <p className="ui-secondary mt-1">
+              Previously recorded vehicle safety audits and compliance assessments
+            </p>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <select
+              value={historyRiskFilter}
+              onChange={(e) => setHistoryRiskFilter(e.target.value)}
+              className="ui-control w-full sm:w-auto"
+            >
+              <option value="">All Risk Tiers</option>
+              <option value="Low">Low Risk</option>
+              <option value="Moderate">Moderate Risk</option>
+              <option value="High">High Risk</option>
+              <option value="Critical">Critical Risk</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => loadHistory()}
+              disabled={loadingHistory}
+              className="ui-button ui-button-outline"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${loadingHistory ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
+        </div>
+
+        {/* History Table or Empty State */}
+        {loadingHistory ? (
+          <div className="ui-state ui-state-loading flex items-center justify-center gap-2">
+            <div className="w-4 h-4 border-2 border-blue-600/30 border-t-blue-600 rounded-full animate-spin" />
+            <span>Loading assessment history...</span>
+          </div>
+        ) : historyError ? (
+          <div role="alert" className="ui-state ui-state-error text-center">
+            <p className="font-semibold">Assessment history could not be loaded.</p>
+            <p className="mt-1">{historyError}</p>
+          </div>
+        ) : history.length === 0 ? (
+          <div className="ui-state ui-state-empty space-y-1">
+            <Car className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+            <p className="font-semibold text-slate-800">No vehicle assessments recorded yet</p>
+            <p className="ui-secondary">
+              Submit an evaluation above to record a persistent audit entry in the database.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="ui-table w-full text-left text-sm">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-700 font-semibold font-mono text-[11px]">
-                  <th className="py-2.5 px-3">Parameter</th>
-                  <th className="py-2.5 px-3">Measured Value</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3">Category</th>
-                  <th className="py-2.5 px-3">Standard Reference</th>
-                  <th className="py-2.5 px-3">Finding & Implication</th>
-                  <th className="py-2.5 px-3">Recommendation</th>
-                  <th className="py-2.5 px-3 text-right">Deduction</th>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600 font-bold uppercase tracking-wider">
+                  <th className="py-3 px-3.5">Assessment Date</th>
+                  <th className="py-3 px-3.5">Vehicle</th>
+                  <th className="py-3 px-3.5">Odometer</th>
+                  <th className="py-3 px-3.5 text-center">Safety Score</th>
+                  <th className="py-3 px-3.5">Risk Classification</th>
+                  <th className="py-3 px-3.5 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {result.parameter_breakdown.map((item, idx) => (
-                  <tr key={idx} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="py-3 px-3 font-semibold text-slate-900 whitespace-nowrap">
-                      {item.parameter}
+              <tbody className="divide-y divide-slate-200 text-slate-700">
+                {history.map((item) => (
+                  <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-3 px-3.5 text-sm text-slate-600">
+                      {new Date(item.created_at).toLocaleDateString('en-GB', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
                     </td>
-                    <td className="py-3 px-3 font-mono text-slate-700 whitespace-nowrap">
-                      {item.measured_value}
+                    <td className="py-3 px-3.5 font-medium text-slate-900">
+                      <span>{item.year} {item.make} {item.model}</span>
+                      <span className="ui-secondary block font-normal">
+                        {item.vehicle_category?.replace(/_/g, ' ')}
+                      </span>
                     </td>
-                    <td className="py-3 px-3 whitespace-nowrap">
-                      {item.status === 'compliant' && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">
-                          <CheckCircle2 className="w-3 h-3" /> Compliant
-                        </span>
-                      )}
-                      {item.status === 'warning' && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800">
-                          <AlertTriangle className="w-3 h-3" /> Advisory Warning
-                        </span>
-                      )}
-                      {item.status === 'violation' && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-800">
-                          <ShieldAlert className="w-3 h-3" /> Violation
-                        </span>
-                      )}
-                      {item.status === 'unverified' && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">
-                          <HelpCircle className="w-3 h-3" /> Unverified
-                        </span>
-                      )}
+                    <td className="py-3 px-3.5 font-mono text-slate-600">
+                      {item.odometer_km.toLocaleString()} km
                     </td>
-                    <td className="py-3 px-3 whitespace-nowrap">
-                      {item.is_statutory ? (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-rose-50 text-rose-700 border border-rose-200">
-                          Statutory
-                        </span>
-                      ) : (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-sky-50 text-sky-700 border border-sky-200">
-                          Advisory
-                        </span>
-                      )}
+                    <td className="py-3 px-3.5 text-center font-bold">
+                      <span className={`rounded-full border px-2.5 py-1 text-sm font-mono ${
+                        item.preliminary_score >= 80
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : item.preliminary_score >= 60
+                          ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                          : item.preliminary_score >= 40
+                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      }`}>
+                        {item.preliminary_score.toFixed(1)} / 100
+                      </span>
                     </td>
-                    <td className="py-3 px-3 font-mono text-[11px] text-slate-600">
-                      {item.statutory_reference}
+                    <td className="py-3 px-3.5">
+                      <StatusBadge
+                        status={`${item.risk_tier} risk`}
+                        variant={item.risk_tier === 'Low' ? 'success' : item.risk_tier === 'Moderate' ? 'info' : item.risk_tier === 'High' ? 'warning' : 'danger'}
+                      />
                     </td>
-                    <td className="py-3 px-3 text-slate-700 min-w-[200px] leading-relaxed">
-                      {item.finding}
-                    </td>
-                    <td className="py-3 px-3 text-slate-600 min-w-[200px] leading-relaxed">
-                      {item.recommendation}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono font-bold whitespace-nowrap">
-                      {item.deduction_applied > 0 ? (
-                        <span className="text-rose-600">-{item.deduction_applied.toFixed(1)}</span>
-                      ) : (
-                        <span className="text-emerald-600">0.0</span>
-                      )}
+                    <td className="py-3 px-3.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectHistoryItem(item)}
+                        className="ui-button ui-button-outline"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>View Result</span>
+                      </button>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 };
+
+export default VehicleAssessmentView;

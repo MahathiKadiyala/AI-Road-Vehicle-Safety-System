@@ -1,8 +1,42 @@
 export type UserRole = 'driver' | 'buyer' | 'ambulance' | 'authority';
 
+export interface UserProfile {
+  id: string;
+  email: string;
+  full_name?: string | null;
+  role: UserRole;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface UserListResponse {
+  items: UserProfile[];
+  total: number;
+  skip: number;
+  limit: number;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  user: UserProfile;
+}
+
+export interface LoginPayload {
+  email: string;
+  password: string;
+}
+
+export interface RegisterPayload {
+  email: string;
+  password: string;
+  full_name?: string;
+  role: UserRole;
+}
+
 export interface DatabaseHealth {
   connected: boolean;
-  database_url_configured: boolean;
+  database_url_configured?: boolean;
   postgis_enabled: boolean;
   postgis_version?: string | null;
   server_version?: string | null;
@@ -19,6 +53,7 @@ export interface HealthResponse {
   environment: string;
   database: DatabaseHealth;
   timestamp: string;
+  request_error?: string;
 }
 
 export type HazardType = 'pothole' | 'crack' | 'debris' | 'waterlogging' | 'obstacle' | 'other';
@@ -151,6 +186,20 @@ export interface VehicleStandardsResponse {
   standards: Record<string, any>;
   disclaimer: string;
   version: string;
+}
+
+export interface VehicleListParams {
+  skip?: number;
+  limit?: number;
+  risk_tier?: string;
+  make?: string;
+}
+
+export interface VehicleAssessmentListResponse {
+  total: number;
+  skip: number;
+  limit: number;
+  items: VehicleAssessmentResult[];
 }
 
 // ── Phase 5: Accident Risk Prediction Types ───────────────────────────────

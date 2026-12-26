@@ -2,10 +2,13 @@ import {
   HealthResponse,
   HealthState,
   Hazard,
+  HazardStatus,
   DamageDetectionResponse,
   DamageModelStatusResponse,
   VehicleAssessmentPayload,
   VehicleAssessmentResult,
+  VehicleAssessmentListResponse,
+  VehicleListParams,
   VehicleStandardsResponse,
   RiskModelStatus,
   RiskPredictionPayload,
@@ -13,10 +16,129 @@ import {
   HazardDensitySummary,
   NearbyHospital,
   NearbyHospitalsResponse,
+  UserProfile,
+  UserRole,
+  UserListResponse,
+  AuthTokenResponse,
+  LoginPayload,
+  RegisterPayload,
 } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
 const DEFAULT_REQUEST_TIMEOUT_MS = 8000;
+export const TOKEN_STORAGE_KEY = 'roadsafety_auth_token';
+
+export type ApiErrorKind =
+  | 'authentication'
+  | 'backend_unavailable'
+  | 'inference'
+  | 'missing_model'
+  | 'network'
+  | 'request';
+
+export class ApiRequestError extends Error {
+  constructor(
+    message: string,
+    public readonly kind: ApiErrorKind,
+    public readonly status?: number
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+  }
+}
+
+function getResponseDetailMessage(payload: unknown, fallback: string): string {
+  if (!payload || typeof payload !== 'object') return fallback;
+
+  const detail = (payload as Record<string, unknown>).detail;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail.map((item) => {
+      if (typeof item === 'string') return item;
+      if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).msg === 'string') {
+        return (item as Record<string, string>).msg;
+      }
+      return '';
+    }).filter(Boolean);
+    return messages.length > 0 ? messages.join(' ') : fallback;
+  }
+  if (detail && typeof detail === 'object') {
+    const detailObject = detail as Record<string, unknown>;
+    if (typeof detailObject.message === 'string') return detailObject.message;
+    if (typeof detailObject.details === 'string') return detailObject.details;
+  }
+
+  return fallback;
+}
+
+async function makeApiRequestError(
+  response: Response,
+  fallback: string,
+  context?: 'inference'
+): Promise<ApiRequestError> {
+  const payload = await response.json().catch(() => null);
+  const detail = payload && typeof payload === 'object'
+    ? (payload as Record<string, unknown>).detail
+    : null;
+  const detailError = detail && typeof detail === 'object'
+    ? (detail as Record<string, unknown>).error
+    : null;
+
+  let kind: ApiErrorKind = 'request';
+  if (response.status === 401 || response.status === 403) {
+    kind = 'authentication';
+  } else if (detailError === 'MODEL_UNAVAILABLE') {
+    kind = 'missing_model';
+  } else if (response.status === 502 || response.status === 503 || response.status === 504) {
+    kind = 'backend_unavailable';
+  } else if (context === 'inference' && response.status >= 500) {
+    kind = 'inference';
+  } else if (response.status >= 500) {
+    kind = 'backend_unavailable';
+  }
+
+  return new ApiRequestError(
+    getResponseDetailMessage(payload, `${fallback} (HTTP ${response.status})`),
+    kind,
+    response.status
+  );
+}
+
+export function getApiErrorMessage(error: unknown): string {
+  if (!(error instanceof ApiRequestError)) {
+    return error instanceof Error ? error.message : 'The request failed unexpectedly.';
+  }
+
+  const prefix: Record<ApiErrorKind, string> = {
+    authentication: 'Authentication or permission error',
+    backend_unavailable: 'Backend unavailable',
+    inference: 'Model inference failed',
+    missing_model: 'Model weights unavailable',
+    network: 'Network error',
+    request: 'Request failed',
+  };
+  return `${prefix[error.kind]}: ${error.message}`;
+}
+
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string): void {
+  try {
+    localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch {}
+}
+
+export function clearStoredToken(): void {
+  try {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {}
+}
 
 export interface RequestOptions extends RequestInit {
   timeoutMs?: number;
@@ -24,8 +146,8 @@ export interface RequestOptions extends RequestInit {
 }
 
 /**
- * Resilient fetch wrapper with explicit timeout cancellation and bounded retries
- * for safe, idempotent HTTP GET requests.
+ * Resilient fetch wrapper with explicit timeout cancellation, auth token injection,
+ * and bounded retries for safe, idempotent HTTP GET requests.
  */
 export async function resilientFetch(url: string, options: RequestOptions = {}): Promise<Response> {
   const {
@@ -34,7 +156,13 @@ export async function resilientFetch(url: string, options: RequestOptions = {}):
     ...fetchOptions
   } = options;
 
-  let lastError: any = null;
+  const headers = new Headers(fetchOptions.headers || {});
+  const token = getStoredToken();
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  let lastError: unknown = null;
   const isIdempotent = !fetchOptions.method || fetchOptions.method.toUpperCase() === 'GET';
   const maxAttempts = isIdempotent ? Math.min(retries + 1, 2) : 1;
 
@@ -45,14 +173,18 @@ export async function resilientFetch(url: string, options: RequestOptions = {}):
     try {
       const response = await fetch(url, {
         ...fetchOptions,
+        headers,
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
+      if (response.status === 401 && token && !url.includes('/auth/login')) {
+        clearStoredToken();
+      }
       return response;
-    } catch (err: any) {
+    } catch (err: unknown) {
       clearTimeout(timeoutId);
       lastError = err;
-      const isTimeout = err?.name === 'AbortError';
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
 
       if (attempt < maxAttempts - 1 && isIdempotent) {
         await new Promise((resolve) => setTimeout(resolve, 400));
@@ -60,13 +192,19 @@ export async function resilientFetch(url: string, options: RequestOptions = {}):
       }
 
       if (isTimeout) {
-        throw new Error(`Request timed out after ${timeoutMs / 1000}s. Please check your network connection.`);
+        throw new ApiRequestError(
+          `Request timed out after ${timeoutMs / 1000}s. Check your connection and try again.`,
+          'network'
+        );
+      }
+      if (err instanceof TypeError) {
+        throw new ApiRequestError('Could not connect to the API server. Check your network connection.', 'network');
       }
       throw err;
     }
   }
 
-  throw lastError || new Error('Network request failed.');
+  throw lastError || new ApiRequestError('Network request failed.', 'network');
 }
 
 export function computeHealthState(health: HealthResponse | null, loading: boolean): HealthState {
@@ -103,24 +241,24 @@ export async function fetchHealthStatus(): Promise<HealthResponse> {
     });
 
     if (!response.ok) {
-      throw new Error(`HTTP error ${response.status}: ${response.statusText}`);
+      throw await makeApiRequestError(response, 'Health check failed');
     }
 
     return await response.json();
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const requestError = getApiErrorMessage(error);
     return {
       status: 'offline',
-      project_name: 'AI-Powered Road and Vehicle Safety System',
-      version: '0.1.0',
-      environment: 'development',
+      project_name: '',
+      version: '',
+      environment: '',
       database: {
         connected: false,
-        database_url_configured: false,
         postgis_enabled: false,
-        error: error.message || 'Cannot reach FastAPI backend server.',
-        setup_guidance: 'Make sure FastAPI is running on port 8000 (uvicorn app.main:app --reload).'
+        error: requestError,
       },
-      timestamp: new Date().toISOString()
+      timestamp: '',
+      request_error: requestError,
     };
   }
 }
@@ -141,6 +279,7 @@ export interface HazardListParams {
   hazard_type?: string;
   severity?: string;
   status?: string;
+  my_reports?: boolean;
   skip?: number;
   limit?: number;
 }
@@ -171,15 +310,7 @@ export async function createHazardReport(payload: CreateHazardPayload): Promise<
   });
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => null);
-    const detail = errorData?.detail;
-    let message = `HTTP ${response.status}`;
-    if (Array.isArray(detail)) {
-      message = detail.join(' ');
-    } else if (typeof detail === 'string') {
-      message = detail;
-    }
-    throw new Error(message);
+    throw await makeApiRequestError(response, 'Could not create hazard report');
   }
 
   return await response.json();
@@ -194,6 +325,7 @@ export async function fetchHazardReports(params?: HazardListParams): Promise<Haz
   if (params?.hazard_type) searchParams.set('hazard_type', params.hazard_type);
   if (params?.severity) searchParams.set('severity', params.severity);
   if (params?.status) searchParams.set('status', params.status);
+  if (params?.my_reports) searchParams.set('my_reports', 'true');
   if (params?.skip !== undefined) searchParams.set('skip', String(params.skip));
   if (params?.limit !== undefined) searchParams.set('limit', String(params.limit));
 
@@ -207,7 +339,7 @@ export async function fetchHazardReports(params?: HazardListParams): Promise<Haz
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to fetch hazard reports: HTTP ${response.status}`);
+    throw await makeApiRequestError(response, 'Failed to fetch hazard reports');
   }
 
   return await response.json();
@@ -224,7 +356,28 @@ export async function fetchHazardById(id: string): Promise<Hazard> {
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to fetch hazard report: HTTP ${response.status}`);
+    throw await makeApiRequestError(response, 'Failed to fetch hazard report');
+  }
+
+  return await response.json();
+}
+
+/**
+ * Update the verification or resolution status of a hazard report (Authority only).
+ */
+export async function updateHazardStatus(hazardId: string, status: HazardStatus): Promise<Hazard> {
+  const response = await resilientFetch(`${API_BASE_URL}/api/v1/hazards/${hazardId}/status`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    },
+    body: JSON.stringify({ status }),
+    timeoutMs: 10000,
+  });
+
+  if (!response.ok) {
+    throw await makeApiRequestError(response, 'Failed to update hazard status');
   }
 
   return await response.json();
@@ -253,7 +406,7 @@ export async function fetchDamageModelStatus(): Promise<DamageModelStatusRespons
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to query model status: HTTP ${response.status}`);
+    throw await makeApiRequestError(response, 'Failed to query road-damage model status');
   }
 
   return await response.json();
@@ -277,21 +430,7 @@ export async function detectRoadDamage(
   });
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => null);
-    const detail = errorData?.detail;
-
-    if (response.status === 503) {
-      const msg = typeof detail === 'object' && detail?.message ? detail.message : 'Road damage model is currently unavailable.';
-      throw new Error(`Model Unavailable (503): ${msg}`);
-    }
-
-    let message = `Inference failed (HTTP ${response.status})`;
-    if (typeof detail === 'string') {
-      message = detail;
-    } else if (typeof detail === 'object' && detail?.message) {
-      message = detail.message;
-    }
-    throw new Error(message);
+    throw await makeApiRequestError(response, 'Road damage detection failed', 'inference');
   }
 
   return await response.json();
@@ -310,7 +449,7 @@ export async function fetchVehicleStandards(): Promise<VehicleStandardsResponse>
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to load vehicle safety standards (HTTP ${response.status})`);
+    throw await makeApiRequestError(response, 'Failed to load vehicle safety standards');
   }
 
   return await response.json();
@@ -333,18 +472,7 @@ export async function assessVehicle(
   });
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => null);
-    const detail = errorData?.detail;
-
-    let message = `Vehicle assessment failed (HTTP ${response.status})`;
-    if (typeof detail === 'string') {
-      message = detail;
-    } else if (Array.isArray(detail)) {
-      message = detail.map((err: any) => `${err.loc?.slice(-1)[0]}: ${err.msg}`).join(', ');
-    } else if (typeof detail === 'object' && detail?.message) {
-      message = detail.message;
-    }
-    throw new Error(message);
+    throw await makeApiRequestError(response, 'Vehicle assessment failed');
   }
 
   return await response.json();
@@ -363,7 +491,35 @@ export async function fetchVehicleAssessmentById(
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to load vehicle assessment ${id} (HTTP ${response.status})`);
+    throw await makeApiRequestError(response, `Failed to load vehicle assessment ${id}`);
+  }
+
+  return await response.json();
+}
+
+/**
+ * Fetch paginated list of previous vehicle assessments.
+ */
+export async function fetchVehicleAssessments(
+  params?: VehicleListParams
+): Promise<VehicleAssessmentListResponse> {
+  const searchParams = new URLSearchParams();
+  if (params?.skip !== undefined) searchParams.set('skip', String(params.skip));
+  if (params?.limit !== undefined) searchParams.set('limit', String(params.limit));
+  if (params?.risk_tier) searchParams.set('risk_tier', params.risk_tier);
+  if (params?.make) searchParams.set('make', params.make);
+
+  const qs = searchParams.toString();
+  const url = `${API_BASE_URL}/api/v1/vehicles${qs ? `?${qs}` : ''}`;
+
+  const response = await resilientFetch(url, {
+    method: 'GET',
+    headers: { 'Accept': 'application/json' },
+    retries: 1,
+  });
+
+  if (!response.ok) {
+    throw await makeApiRequestError(response, 'Failed to load vehicle assessments');
   }
 
   return await response.json();
@@ -393,8 +549,7 @@ export async function fetchHazardDensity(
   });
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => null);
-    throw new Error(errorData?.detail || `Failed to fetch hazard density (HTTP ${response.status})`);
+    throw await makeApiRequestError(response, 'Failed to fetch hazard density');
   }
 
   return await response.json();
@@ -411,7 +566,7 @@ export async function fetchRiskModelStatus(): Promise<RiskModelStatus> {
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to query risk model status: HTTP ${response.status}`);
+    throw await makeApiRequestError(response, 'Failed to query accident-risk model status');
   }
 
   return await response.json();
@@ -434,16 +589,7 @@ export async function predictAccidentRisk(
   });
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => null);
-    const detail = errorData?.detail;
-
-    let message = `Risk prediction failed (HTTP ${response.status})`;
-    if (typeof detail === 'string') {
-      message = detail;
-    } else if (typeof detail === 'object' && detail?.message) {
-      message = detail.message;
-    }
-    throw new Error(message);
+    throw await makeApiRequestError(response, 'Accident-risk prediction failed', 'inference');
   }
 
   return await response.json();
@@ -477,9 +623,7 @@ export async function fetchNearbyHospitals(
   });
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => null);
-    const detail = errorData?.detail || `HTTP ${response.status}`;
-    throw new Error(`Failed to fetch nearby hospitals: ${detail}`);
+    throw await makeApiRequestError(response, 'Failed to fetch nearby hospitals');
   }
 
   return await response.json();
@@ -496,8 +640,127 @@ export async function fetchHospitalById(id: string): Promise<NearbyHospital> {
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to fetch hospital: HTTP ${response.status}`);
+    throw await makeApiRequestError(response, 'Failed to fetch hospital');
   }
 
   return await response.json();
+}
+
+// ── Authentication API ──────────────────────────────────────────────────────
+
+/**
+ * Register a new user account and persist issued token in localStorage.
+ */
+export async function registerUser(payload: RegisterPayload): Promise<AuthTokenResponse> {
+  const response = await resilientFetch(`${API_BASE_URL}/api/v1/auth/register`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    },
+    body: JSON.stringify(payload),
+    timeoutMs: 12000,
+  });
+
+  if (!response.ok) {
+    throw await makeApiRequestError(response, 'Registration failed');
+  }
+
+  const data: AuthTokenResponse = await response.json();
+  if (data?.access_token) {
+    setStoredToken(data.access_token);
+  }
+  return data;
+}
+
+/**
+ * Sign in user and persist token in localStorage.
+ */
+export async function loginUser(payload: LoginPayload): Promise<AuthTokenResponse> {
+  const response = await resilientFetch(`${API_BASE_URL}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    },
+    body: JSON.stringify(payload),
+    timeoutMs: 12000,
+  });
+
+  if (!response.ok) {
+    throw await makeApiRequestError(response, 'Authentication failed');
+  }
+
+  const data: AuthTokenResponse = await response.json();
+  if (data?.access_token) {
+    setStoredToken(data.access_token);
+  }
+  return data;
+}
+
+/**
+ * Query profile of currently authenticated user using stored Bearer token.
+ */
+export async function fetchCurrentUser(): Promise<UserProfile> {
+  const response = await resilientFetch(`${API_BASE_URL}/api/v1/auth/me`, {
+    method: 'GET',
+    headers: { 'Accept': 'application/json' },
+    retries: 0,
+  });
+
+  if (!response.ok) {
+    throw await makeApiRequestError(response, 'Could not verify the current user session');
+  }
+
+  return await response.json();
+}
+
+/**
+ * Retrieve registered users with pagination (Authority only).
+ */
+export async function fetchUsers(skip = 0, limit = 50, role?: UserRole): Promise<UserListResponse> {
+  let url = `${API_BASE_URL}/api/v1/auth/users?skip=${skip}&limit=${limit}`;
+  if (role) {
+    url += `&role=${encodeURIComponent(role)}`;
+  }
+
+  const response = await resilientFetch(url, {
+    method: 'GET',
+    headers: { 'Accept': 'application/json' },
+    retries: 1,
+  });
+
+  if (!response.ok) {
+    throw await makeApiRequestError(response, 'Failed to fetch users list');
+  }
+
+  return await response.json();
+}
+
+/**
+ * Assign an updated or privileged role to a user (Authority only).
+ */
+export async function updateUserRole(userId: string, role: UserRole): Promise<UserProfile> {
+  const response = await resilientFetch(`${API_BASE_URL}/api/v1/auth/users/${userId}/role`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    },
+    body: JSON.stringify({ role }),
+    timeoutMs: 10000,
+  });
+
+  if (!response.ok) {
+    throw await makeApiRequestError(response, 'Failed to update user role');
+  }
+
+  return await response.json();
+}
+
+/**
+ * Clear stored token on user sign out.
+ */
+export function logoutUser(): void {
+  clearStoredToken();
 }
