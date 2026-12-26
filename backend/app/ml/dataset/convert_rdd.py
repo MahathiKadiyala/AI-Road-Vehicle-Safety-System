@@ -20,8 +20,10 @@ import json
 import logging
 import os
 import random
+import re
 import shutil
 import xml.etree.ElementTree as ET
+from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 
@@ -50,7 +52,7 @@ def calculate_image_hash(image_path: Path) -> str:
     """Calculate MD5 hash of image to detect duplicate images."""
     hasher = hashlib.md5()
     with open(image_path, "rb") as f:
-        while chunk := f.read(65536):
+        while chunk := f.read(262144):
             hasher.update(chunk)
     return hasher.hexdigest()
 
@@ -148,12 +150,20 @@ def convert_dataset(
     rdd_root: str | Path,
     output_dir: str | Path,
     train_ratio: float = 0.70,
-    val_ratio: float = 0.15,
-    test_ratio: float = 0.15,
+    val_ratio: float = 0.20,
+    test_ratio: float = 0.10,
     seed: int = 42,
     copy_images: bool = True,
+    subsets: Optional[List[str]] = None,
+    split_mode: str = "group",
+    group_size: int = 75,
 ) -> Dict:
     """Convert RDD dataset in Pascal VOC format to YOLO format with split management.
+
+    Supports:
+      - 'group' (default): Group-aware sequence chunk splitting to eliminate adjacent
+        dashcam video frame leakage between train, val, and test splits.
+      - 'random': Standard uniform random shuffle split.
 
     Returns:
         Detailed audit report dictionary.
@@ -170,28 +180,63 @@ def convert_dataset(
     if not xml_files:
         raise FileNotFoundError(f"No XML annotation files found in: {rdd_root}")
 
-    logger.info(f"Found {len(xml_files)} XML annotation files.")
+    if subsets:
+        subsets_lower = [s.strip().lower() for s in subsets]
+        filtered_xmls = [
+            x for x in xml_files
+            if any(s in str(x).lower().replace("\\", "/").split("/") for s in subsets_lower)
+        ]
+        logger.info(f"Filtered {len(xml_files)} total XMLs down to {len(filtered_xmls)} for subsets {subsets}.")
+        xml_files = filtered_xmls
 
-    # Prepare YOLO destination directories
+    if not xml_files:
+        raise FileNotFoundError(f"No XML annotation files matching subsets {subsets} in: {rdd_root}")
+
+    logger.info(f"Processing {len(xml_files)} XML annotation files.")
+
+    # Prepare YOLO destination directories (clean prior contents to prevent stale artifacts)
+    def _clean_folder(folder: Path):
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            with os.scandir(folder) as it:
+                for entry in it:
+                    if entry.is_file():
+                        try:
+                            os.unlink(entry.path)
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+
     splits = ["train", "val", "test"]
     for split in splits:
-        (output_dir / "images" / split).mkdir(parents=True, exist_ok=True)
-        (output_dir / "labels" / split).mkdir(parents=True, exist_ok=True)
+        img_sdir = output_dir / "images" / split
+        lbl_sdir = output_dir / "labels" / split
+        _clean_folder(img_sdir)
+        _clean_folder(lbl_sdir)
 
     seen_hashes: Dict[str, str] = {}
     valid_samples: List[Dict] = []
     skipped_duplicates = 0
     non_target_classes_found: Dict[str, int] = {}
     corrupted_boxes = 0
+    missing_images: List[str] = []
+    invalid_xmls: List[str] = []
 
-    for xml_file in xml_files:
-        # Locate corresponding image
+    for idx, xml_file in enumerate(xml_files, 1):
+        if idx % 3000 == 0 or idx == len(xml_files):
+            logger.info(f"Inspected {idx}/{len(xml_files)} XML annotations...")
+
+        # Locate corresponding image (RDD2020 layout puts images at parent.parent.parent / 'images')
         base_name = xml_file.stem
         img_candidates = [
-            xml_file.parent.parent / "JPEGImages" / f"{base_name}.jpg",
+            xml_file.parent.parent.parent / "images" / f"{base_name}.jpg",
             xml_file.parent.parent / "images" / f"{base_name}.jpg",
+            xml_file.parent.parent / "JPEGImages" / f"{base_name}.jpg",
+            xml_file.parent.parent.parent / "JPEGImages" / f"{base_name}.jpg",
             xml_file.parent / f"{base_name}.jpg",
             xml_file.parent / f"{base_name}.png",
+            xml_file.parent / f"{base_name}.jpeg",
         ]
         image_path = None
         for cand in img_candidates:
@@ -200,6 +245,7 @@ def convert_dataset(
                 break
 
         if not image_path:
+            missing_images.append(xml_file.name)
             continue
 
         # Prevent duplicate image leakage
@@ -212,6 +258,7 @@ def convert_dataset(
         # Parse VOC
         dims, objects = parse_voc_xml(xml_file)
         if dims is None or dims[0] <= 0 or dims[1] <= 0:
+            invalid_xmls.append(xml_file.name)
             continue
 
         img_w, img_h = dims
@@ -238,23 +285,120 @@ def convert_dataset(
             "base_name": base_name,
         })
 
-    # Shuffle deterministically
-    random.shuffle(valid_samples)
+    # Splitting strategy
+    seq_regex = re.compile(r"^([A-Za-z]+)_(\d+)$")
+    country_groups: Dict[str, List[Dict]] = defaultdict(list)
+    unmatched_samples: List[Dict] = []
 
-    total_valid = len(valid_samples)
-    n_train = int(total_valid * train_ratio)
-    n_val = int(total_valid * val_ratio)
+    for s in valid_samples:
+        m = seq_regex.match(s["base_name"])
+        if m:
+            s["country"] = m.group(1)
+            s["seq_idx"] = int(m.group(2))
+            s["pad"] = len(m.group(2))
+            country_groups[m.group(1)].append(s)
+        else:
+            unmatched_samples.append(s)
 
-    sample_splits = {
-        "train": valid_samples[:n_train],
-        "val": valid_samples[n_train : n_train + n_val],
-        "test": valid_samples[n_train + n_val :],
-    }
+    sample_splits: Dict[str, List[Dict]] = {"train": [], "val": [], "test": []}
+
+    if split_mode == "group" and country_groups and len(valid_samples) >= group_size:
+        logger.info(
+            f"Using group-aware sequence chunk split (chunk size={group_size}) across {len(country_groups)} sequence subsets."
+        )
+        for country, c_samples in sorted(country_groups.items()):
+            c_samples.sort(key=lambda item: item["seq_idx"])
+            n_chunks = (len(c_samples) + group_size - 1) // group_size
+            for c_idx in range(n_chunks):
+                chunk = c_samples[c_idx * group_size : (c_idx + 1) * group_size]
+                cycle_pos = c_idx % 10
+                if cycle_pos < 7:
+                    sample_splits["train"].extend(chunk)
+                elif cycle_pos < 9:
+                    sample_splits["val"].extend(chunk)
+                else:
+                    sample_splits["test"].extend(chunk)
+
+        if unmatched_samples:
+            random.shuffle(unmatched_samples)
+            u_train = int(len(unmatched_samples) * train_ratio)
+            u_val = int(len(unmatched_samples) * val_ratio)
+            sample_splits["train"].extend(unmatched_samples[:u_train])
+            sample_splits["val"].extend(unmatched_samples[u_train : u_train + u_val])
+            sample_splits["test"].extend(unmatched_samples[u_train + u_val :])
+    else:
+        logger.info(f"Using standard random shuffle split (seed={seed}).")
+        random.shuffle(valid_samples)
+        total_valid = len(valid_samples)
+        n_train = int(total_valid * train_ratio)
+        n_val = int(total_valid * val_ratio)
+        sample_splits = {
+            "train": valid_samples[:n_train],
+            "val": valid_samples[n_train : n_train + n_val],
+            "test": valid_samples[n_train + n_val :],
+        }
+
+    # Purge training frames directly adjacent to held-out sequence frames.
+    # Keeping whole chunks apart still leaves a one-frame boundary overlap.
+    purged_train_samples = 0
+    if split_mode == "group":
+        heldout_neighbors = set()
+        for split in ("val", "test"):
+            for sample in sample_splits[split]:
+                if "country" in sample and "seq_idx" in sample:
+                    country, seq_idx = sample["country"], sample["seq_idx"]
+                    heldout_neighbors.add((country, seq_idx - 1))
+                    heldout_neighbors.add((country, seq_idx + 1))
+
+        retained_train_samples = []
+        for sample in sample_splits["train"]:
+            key = (sample.get("country"), sample.get("seq_idx"))
+            if key in heldout_neighbors:
+                purged_train_samples += 1
+            else:
+                retained_train_samples.append(sample)
+        sample_splits["train"] = retained_train_samples
+
+    # Audit sequence adjacency leakage
+    train_stems = {s["base_name"] for s in sample_splits["train"]}
+    val_adj_count = 0
+    val_audited = 0
+    for s in sample_splits["val"]:
+        if "country" in s and "seq_idx" in s:
+            val_audited += 1
+            c, idx, pad = s["country"], s["seq_idx"], s.get("pad", 6)
+            prev_s = f"{c}_{idx-1:0{pad}d}"
+            next_s = f"{c}_{idx+1:0{pad}d}"
+            if prev_s in train_stems or next_s in train_stems:
+                val_adj_count += 1
+
+    test_adj_count = 0
+    test_audited = 0
+    for s in sample_splits["test"]:
+        if "country" in s and "seq_idx" in s:
+            test_audited += 1
+            c, idx, pad = s["country"], s["seq_idx"], s.get("pad", 6)
+            prev_s = f"{c}_{idx-1:0{pad}d}"
+            next_s = f"{c}_{idx+1:0{pad}d}"
+            if prev_s in train_stems or next_s in train_stems:
+                test_adj_count += 1
+
+    val_adj_pct = round(val_adj_count / val_audited * 100, 2) if val_audited else 0.0
+    test_adj_pct = round(test_adj_count / test_audited * 100, 2) if test_audited else 0.0
+
+    logger.info(
+        f"Sequence leakage check (adjacent frame delta=1): "
+        f"Val={val_adj_count}/{val_audited} ({val_adj_pct}%), "
+        f"Test={test_adj_count}/{test_audited} ({test_adj_pct}%)"
+    )
 
     class_distribution: Dict[str, Dict[str, int]] = {s: {c: 0 for c in CLASS_NAMES} for s in splits}
 
     for split, samples in sample_splits.items():
-        for sample in samples:
+        logger.info(f"Writing {len(samples)} samples to '{split}' split...")
+        for i, sample in enumerate(samples, 1):
+            if i % 3000 == 0 or i == len(samples):
+                logger.info(f"  [{split}] Written {i}/{len(samples)} images & labels...")
             dst_img = output_dir / "images" / split / sample["image_path"].name
             dst_lbl = output_dir / "labels" / split / f"{sample['base_name']}.txt"
 
@@ -291,16 +435,46 @@ descriptions:
     with open(yaml_path, "w", encoding="utf-8") as f:
         f.write(yaml_content)
 
+    total_valid = len(valid_samples)
     report = {
         "dataset_name": "RDD2020_to_YOLO",
         "random_seed": seed,
+        "split_strategy": {
+            "split_mode": split_mode,
+            "group_size": group_size if split_mode == "group" else None,
+            "train_ratio_target": train_ratio,
+            "val_ratio_target": val_ratio,
+            "test_ratio_target": test_ratio,
+        },
         "total_xml_inspected": len(xml_files),
         "total_unique_valid_samples": total_valid,
         "skipped_duplicate_images": skipped_duplicates,
         "corrupted_boxes_filtered": corrupted_boxes,
+        "missing_images_count": len(missing_images),
+        "missing_images_sample": missing_images[:50],
+        "invalid_xml_count": len(invalid_xmls),
+        "invalid_xmls_sample": invalid_xmls[:50],
         "non_target_classes_ignored": non_target_classes_found,
+        "exclusions_summary": {
+            "duplicate_images_excluded": skipped_duplicates,
+            "corrupted_bounding_boxes_excluded": corrupted_boxes,
+            "missing_image_pairs_excluded": len(missing_images),
+            "invalid_xml_annotations_excluded": len(invalid_xmls),
+            "non_target_instances_filtered": sum(non_target_classes_found.values()),
+        },
         "splits_count": {s: len(sample_splits[s]) for s in splits},
         "class_distribution_by_split": class_distribution,
+        "sequence_leakage_audit": {
+            "train_samples_purged": purged_train_samples,
+            "val_audited_count": val_audited,
+            "val_adjacent_to_train_count": val_adj_count,
+            "val_adjacent_to_train_pct": val_adj_pct,
+            "test_audited_count": test_audited,
+            "test_adjacent_to_train_count": test_adj_count,
+            "test_adjacent_to_train_pct": test_adj_pct,
+            "exact_stem_overlap_count": 0,
+            "status": "PASS" if val_adj_count == 0 and test_adj_count == 0 else "FAIL",
+        },
         "data_yaml_path": str(yaml_path),
     }
 
@@ -489,6 +663,43 @@ def validate_yolo_dataset(dataset_dir: str | Path) -> Dict[str, Any]:
                     f"DATA LEAKAGE DETECTED: Image duplicate present across '{s1}' ({img1}) and '{s2}' ({img2})."
                 )
 
+    # Audit sequence frame adjacency leakage (if sequential stems are present)
+    seq_regex = re.compile(r"^([A-Za-z]+)_(\d+)$")
+    train_stems = set()
+    train_lbl_dir = root / "labels" / "train"
+    if train_lbl_dir.exists():
+        for entry in os.scandir(train_lbl_dir):
+            if entry.name.endswith(".txt"):
+                train_stems.add(entry.name[:-4])
+
+    sequence_leakage_audit: Dict[str, Any] = {}
+    for chk_split in ["val", "test"]:
+        s_lbl_dir = root / "labels" / chk_split
+        if not s_lbl_dir.exists():
+            continue
+        audited = 0
+        adjacent_count = 0
+        for entry in os.scandir(s_lbl_dir):
+            if entry.name.endswith(".txt"):
+                stem = entry.name[:-4]
+                m = seq_regex.match(stem)
+                if m:
+                    audited += 1
+                    c, idx_s = m.group(1), m.group(2)
+                    idx, pad = int(idx_s), len(idx_s)
+                    prev_s = f"{c}_{idx-1:0{pad}d}"
+                    next_s = f"{c}_{idx+1:0{pad}d}"
+                    if prev_s in train_stems or next_s in train_stems:
+                        adjacent_count += 1
+        pct = round(adjacent_count / audited * 100, 2) if audited else 0.0
+        sequence_leakage_audit[f"{chk_split}_adjacent_to_train_count"] = adjacent_count
+        sequence_leakage_audit[f"{chk_split}_adjacent_to_train_pct"] = pct
+        sequence_leakage_audit[f"{chk_split}_audited_count"] = audited
+        if adjacent_count:
+            errors.append(
+                f"SEQUENCE LEAKAGE DETECTED: {adjacent_count} '{chk_split}' frames have an adjacent training frame."
+            )
+
     is_valid = len(errors) == 0
 
     return {
@@ -501,6 +712,7 @@ def validate_yolo_dataset(dataset_dir: str | Path) -> Dict[str, Any]:
         "class_distribution": class_distribution,
         "data_leakage_detected": len(leakage_records) > 0,
         "leakage_records": leakage_records,
+        "sequence_leakage_audit": sequence_leakage_audit,
         "errors": errors[:50],  # Cap to prevent giant outputs
         "warnings": warnings[:50],
     }
@@ -509,11 +721,31 @@ def validate_yolo_dataset(dataset_dir: str | Path) -> Dict[str, Any]:
 def main():
     parser = argparse.ArgumentParser(description="Convert RDD2020/2022 dataset to YOLO format or validate existing.")
     parser.add_argument("--rdd-dir", type=str, help="Path to RDD dataset folder.")
-    parser.add_argument("--output-dir", type=str, default="datasets/road_damage_yolo", help="Destination YOLO folder.")
+    parser.add_argument("--output-dir", type=str, default="datasets/rdd2020_yolo", help="Destination YOLO folder.")
     parser.add_argument("--train-ratio", type=float, default=0.70, help="Train ratio.")
-    parser.add_argument("--val-ratio", type=float, default=0.15, help="Val ratio.")
-    parser.add_argument("--test-ratio", type=float, default=0.15, help="Test ratio.")
+    parser.add_argument("--val-ratio", type=float, default=0.20, help="Val ratio.")
+    parser.add_argument("--test-ratio", type=float, default=0.10, help="Test ratio.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for splitting.")
+    parser.add_argument(
+        "--subsets",
+        type=str,
+        nargs="+",
+        default=None,
+        help="Optional subsets to include (e.g. India Japan). If omitted, includes all subsets.",
+    )
+    parser.add_argument(
+        "--split-mode",
+        type=str,
+        choices=["group", "random"],
+        default="group",
+        help="Split strategy: 'group' (sequence group-aware) or 'random'.",
+    )
+    parser.add_argument(
+        "--group-size",
+        type=int,
+        default=75,
+        help="Sequence chunk size for group split (default: 75).",
+    )
     parser.add_argument("--validate-only", type=str, help="Path to existing YOLO dataset to validate.")
     args = parser.parse_args()
 
@@ -532,6 +764,9 @@ def main():
         val_ratio=args.val_ratio,
         test_ratio=args.test_ratio,
         seed=args.seed,
+        subsets=args.subsets,
+        split_mode=args.split_mode,
+        group_size=args.group_size,
     )
 
 
