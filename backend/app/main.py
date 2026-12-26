@@ -4,6 +4,8 @@ import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -60,6 +62,17 @@ app = FastAPI(
     redoc_url=f"{settings.API_V1_PREFIX}/redoc",
     lifespan=lifespan
 )
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # Validation input may include the whole registration payload, including passwords.
+    if request.url.path.startswith(f"{settings.API_V1_PREFIX}/auth/"):
+        return JSONResponse(status_code=422, content={"detail": [
+            {key: error[key] for key in ("loc", "msg", "type")}
+            for error in exc.errors()
+        ]})
+    return await request_validation_exception_handler(request, exc)
+
 
 # Global exception handler to prevent leaking internal stack traces or paths
 @app.exception_handler(Exception)

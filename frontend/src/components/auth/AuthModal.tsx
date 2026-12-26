@@ -56,7 +56,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
     }
     if (!password) {
       nextFieldErrors.password = 'Enter your password.';
-    } else if (password.length < 8) {
+    } else if (new TextEncoder().encode(password).length > 72) {
+      nextFieldErrors.password = 'Password must fit within 72 UTF-8 bytes. Some characters use multiple bytes.';
+    } else if (Array.from(password).length < 8) {
       nextFieldErrors.password = 'Password must be at least 8 characters.';
     }
     setFieldErrors(nextFieldErrors);

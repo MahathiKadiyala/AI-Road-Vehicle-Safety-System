@@ -30,7 +30,8 @@ def sanitize_database_error(msg: Optional[str]) -> Optional[str]:
 # Async SQLAlchemy Engine
 engine = create_async_engine(
     settings.DATABASE_URL,
-    echo=settings.DEBUG,
+    echo=False,
+    hide_parameters=True,
     future=True,
     poolclass=NullPool,
 )

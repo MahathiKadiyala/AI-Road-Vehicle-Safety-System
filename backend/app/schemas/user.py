@@ -26,10 +26,21 @@ class UserBase(BaseModel):
         return clean
 
 
-class UserCreate(BaseModel):
+class PasswordInput(BaseModel):
+    password: str = Field(repr=False)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Password must not exceed 72 UTF-8 bytes.")
+        return value
+
+
+class UserCreate(PasswordInput):
     """Input payload for public user registration. Restricted to ordinary non-privileged roles."""
     email: str = Field(..., max_length=255, description="Unique email address for user login")
-    password: str = Field(..., min_length=8, max_length=128, description="User password (min 8 characters)")
+    password: str = Field(..., min_length=8, repr=False, description="User password (min 8 characters)")
     full_name: Optional[str] = Field(None, max_length=120, description="Optional full name or moniker")
     role: PublicUserRole = Field("driver", description="Publicly permitted roles: 'driver' or 'buyer'")
 
@@ -47,10 +58,9 @@ class UserRoleUpdate(BaseModel):
     role: UserRoleType = Field(..., description="Target role: driver, buyer, ambulance, or authority")
 
 
-class UserLogin(BaseModel):
+class UserLogin(PasswordInput):
     """Input payload for user authentication."""
     email: str
-    password: str
 
     @field_validator("email")
     @classmethod

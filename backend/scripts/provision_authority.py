@@ -52,8 +52,8 @@ def validate_email(email: str) -> str:
 
 async def provision_authority(email: str, password: str, full_name: str | None, execute: bool):
     clean_email = validate_email(email)
-    if len(password) < 8:
-        logger.error("Password must be at least 8 characters long.")
+    if len(password) < 8 or len(password.encode("utf-8")) > 72:
+        logger.error("Password must be at least 8 characters and at most 72 UTF-8 bytes.")
         sys.exit(1)
 
     db_url = settings.DATABASE_URL
@@ -61,7 +61,7 @@ async def provision_authority(email: str, password: str, full_name: str | None, 
     if db_url.startswith("postgresql://"):
         db_url = db_url.replace("postgresql://", "postgresql+asyncpg://", 1)
 
-    logger.info(f"Connecting to database target: {settings.POSTGRES_SERVER}:{settings.POSTGRES_PORT}/{settings.POSTGRES_DB}")
+    logger.info("Connecting to the configured database.")
     engine = create_async_engine(db_url, echo=False)
     session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 

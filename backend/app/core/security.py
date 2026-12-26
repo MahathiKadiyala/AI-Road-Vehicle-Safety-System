@@ -39,7 +39,8 @@ def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta]
 def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
     """Decode and validate a JWT access token. Returns payload dict or None if invalid/expired."""
     try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM],
+                             options={"require": ["sub", "exp", "iat"]})
         return payload
-    except (jwt.PyJWTError, Exception):
+    except (jwt.PyJWTError, TypeError, ValueError):
         return None

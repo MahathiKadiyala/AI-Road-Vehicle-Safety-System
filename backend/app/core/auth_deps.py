@@ -3,7 +3,7 @@ import logging
 from typing import Optional, List, Callable
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Request, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -21,36 +21,15 @@ oauth2_scheme = OAuth2PasswordBearer(
 
 
 async def get_current_user_optional(
+    request: Request,
     token: Optional[str] = Depends(oauth2_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> Optional[User]:
-    """Extract authenticated user if a valid Bearer token is provided, otherwise return None."""
-    if not token:
+    """Only requests with no credentials may proceed as guests."""
+    if "authorization" not in request.headers:
         return None
-
-    payload = decode_access_token(token)
-    if not payload:
-        return None
-
-    user_id_str = payload.get("sub")
-    if not user_id_str:
-        return None
-
-    try:
-        user_uuid = UUID(user_id_str)
-    except (ValueError, TypeError):
-        return None
-
-    try:
-        result = await db.execute(select(User).where(User.id == user_uuid))
-        user = result.scalar_one_or_none()
-        if user and not user.is_active:
-            logger.info(f"Optional auth ignored for deactivated user {user_id_str}")
-            return None
-        return user
-    except Exception as exc:
-        logger.warning(f"Error querying user {user_id_str} in auth dependency: {exc}")
-        return None
+    user = await get_current_user(token, db)
+    return await get_current_active_user(user)
 
 
 async def get_current_user(
@@ -76,7 +55,7 @@ async def get_current_user(
         raise credentials_exception
 
     user_id_str = payload.get("sub")
-    if not user_id_str:
+    if not isinstance(user_id_str, str) or not user_id_str:
         raise credentials_exception
 
     try:

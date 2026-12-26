@@ -2,6 +2,7 @@
 import logging
 from typing import Optional
 from uuid import UUID
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
@@ -71,7 +72,7 @@ async def register_user(
         )
 
     # Hash password and create record
-    hashed = get_password_hash(payload.password)
+    hashed = await run_in_threadpool(get_password_hash, payload.password)
     user = User(
         email=clean_email,
         hashed_password=hashed,
@@ -128,7 +129,7 @@ async def login_user(
             detail="Database unavailable for authentication.",
         )
 
-    if not user or not verify_password(payload.password, user.hashed_password):
+    if not user or not await run_in_threadpool(verify_password, payload.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password.",

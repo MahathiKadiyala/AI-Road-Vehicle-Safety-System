@@ -1,7 +1,9 @@
 """Comprehensive test suite for Authentication, User Accounts, Password Hashing, and JWT Tokens."""
 from datetime import datetime, timezone, timedelta
 from uuid import uuid4
+import jwt
 import pytest
+from app.core.config import settings
 from httpx import AsyncClient, ASGITransport
 
 from app.main import app
@@ -613,3 +615,39 @@ async def test_authority_cannot_demote_own_account():
         )
         assert demote_res.status_code == 400
         assert "lockout" in demote_res.json()["detail"].lower()
+
+
+@pytest.mark.parametrize("endpoint", ["register", "login"])
+@pytest.mark.parametrize("password", ["a" * 73, "é" * 37])
+async def test_oversized_password_rejected_without_echo(endpoint, password):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(f"/api/v1/auth/{endpoint}", json={
+            "email": "boundary@example.org", "password": password,
+        })
+    assert response.status_code == 422
+    assert "72 UTF-8 bytes" in response.text
+    assert password not in response.text
+    assert "input" not in response.json()["detail"][0]
+
+
+async def test_72_byte_password_round_trip():
+    payload = {"email": "boundary@example.org", "password": "é" * 36}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post("/api/v1/auth/register", json=payload)).status_code == 201
+        assert (await client.post("/api/v1/auth/login", json=payload)).status_code == 200
+
+
+@pytest.mark.parametrize("missing", ["exp", "iat", "sub"])
+def test_required_claims(missing):
+    now = datetime.now(timezone.utc)
+    claims = {"sub": str(uuid4()), "iat": now, "exp": now + timedelta(minutes=1)}
+    del claims[missing]
+    token = jwt.encode(claims, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+    assert decode_access_token(token) is None
+
+
+@pytest.mark.parametrize("authorization", ["Bearer invalid", "Bearer ", "Basic invalid"])
+async def test_invalid_credentials_never_become_guest(authorization):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/v1/hazards", headers={"Authorization": authorization})
+    assert response.status_code == 401
