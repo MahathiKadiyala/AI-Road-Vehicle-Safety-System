@@ -746,3 +746,49 @@ def test_local_archive_processing_and_validation(tmp_path):
     prov_data = json.loads((dest_dir / "provenance.json").read_text(encoding="utf-8"))
     assert prov_data["acquisition_mode"] == "local_browser_archive"
     assert prov_data["dataset_name"] == "RDD2020"
+
+
+@pytest.mark.parametrize("names", [{}, {0: "D40", 1: "D10", 2: "D20", 3: "D00"}])
+def test_detector_rejects_unknown_or_reordered_classes(tmp_path, names):
+    checkpoint = tmp_path / "invalid.pt"
+    checkpoint.touch()
+    with patch("ultralytics.YOLO") as loader:
+        loader.return_value.names = names
+        with pytest.raises(ModelUnavailableError, match="expected D00"):
+            RoadDamageDetector(model_path=str(checkpoint))._ensure_loaded()
+
+
+def test_conversion_preserves_source_and_existing_output(tmp_path):
+    from app.ml.dataset.convert_rdd import convert_dataset
+
+    raw = tmp_path / "source"
+    raw.mkdir()
+    (raw / "test.xml").write_text("<annotation/>")
+    output = tmp_path / "prepared"
+    output.mkdir()
+    previous = output / "data.yaml"
+    previous.write_text("preserve")
+    with pytest.raises(FileExistsError):
+        convert_dataset(raw, output)
+    with pytest.raises(ValueError):
+        convert_dataset(raw, raw / "generated")
+    assert previous.read_text() == "preserve"
+
+
+def test_evaluation_uses_reported_class_indices(tmp_path):
+    from app.ml.training.evaluate import evaluate_model
+
+    data = tmp_path / "data.yaml"
+    checkpoint = tmp_path / "weights.pt"
+    data.touch()
+    checkpoint.touch()
+    with patch("app.ml.training.evaluate.YOLO") as loader:
+        metrics = loader.return_value.val.return_value
+        metrics.confusion_matrix = None
+        metrics.box.ap_class_index = [3]
+        metrics.box.ap50 = [0.71]
+        metrics.box.ap = [0.49]
+        metrics.box.p = metrics.box.r = metrics.box.f1 = [0.6]
+        result = evaluate_model(checkpoint, data)
+    assert list(result["per_class_metrics"]) == ["D40: Pothole"]
+    assert result["per_class_metrics"]["D40: Pothole"]["mAP50"] == 0.71

@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     # Machine Learning (Phase 3 Road Damage Detection)
     ROAD_DAMAGE_MODEL_PATH: str = "app/ml/artifacts/road_damage_yolo.pt"
     ML_DEVICE: str = "cpu"
+    DAMAGE_IMAGE_SIZE: int = Field(default=320, ge=32, le=2048, multiple_of=32)
     DAMAGE_CONFIDENCE_THRESHOLD: float = 0.25
 
     # Route analysis (mock is opt-in; OSRM remains a future local adapter)

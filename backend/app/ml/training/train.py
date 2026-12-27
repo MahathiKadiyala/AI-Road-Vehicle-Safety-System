@@ -63,6 +63,7 @@ def train_road_damage_model(
     patience: int = 10,
     seed: int = 42,
     learning_rate: float = 0.01,
+    freeze: int = 0,
 ) -> Dict[str, Any]:
     """Train YOLOv8 on road distress dataset and manage artifacts."""
     data_path = Path(data_yaml).resolve()
@@ -72,6 +73,9 @@ def train_road_damage_model(
     artifact_dir = Path(artifact_dir).resolve()
     artifact_dir.mkdir(parents=True, exist_ok=True)
 
+    dest_best_pt = artifact_dir / "road_damage_yolo.pt"
+    if dest_best_pt.exists() or (artifact_dir / "training_metadata.json").exists():
+        raise FileExistsError(f"Use a fresh artifact directory: {artifact_dir}")
     estimate_resource_requirements(epochs, batch_size, img_size, device)
 
     # Set seeds for full reproducibility
@@ -86,11 +90,19 @@ def train_road_damage_model(
     logger.info(f"Loading initial model weights from: {base_model}")
     model = YOLO(base_model)
 
+    if device == "cpu":
+        def optimize_cpu_layout(trainer):
+            trainer.model.to(memory_format=torch.channels_last)
+
+        model.add_callback("on_train_start", optimize_cpu_layout)
+
     start_time = datetime.now()
 
     # Launch reproducible training
     logger.info("Starting YOLO training run...")
-    results = model.train(
+    model.train(
+        freeze=freeze,
+        warmup_epochs=min(3.0, epochs / 5),
         data=str(data_path),
         epochs=epochs,
         batch=batch_size,
@@ -111,18 +123,15 @@ def train_road_damage_model(
     end_time = datetime.now()
     duration_sec = (end_time - start_time).total_seconds()
 
-    # Identify best checkpoint
-    run_dir = Path(project) / name
+    # Ultralytics increments the run directory when a name already exists.
+    run_dir = Path(model.trainer.save_dir)
     best_pt = run_dir / "weights" / "best.pt"
-    last_pt = run_dir / "weights" / "last.pt"
-
-    dest_best_pt = artifact_dir / "road_damage_yolo.pt"
-    if best_pt.exists():
-        shutil.copy2(best_pt, dest_best_pt)
-        logger.info(f"Successfully copied best model checkpoint to: {dest_best_pt}")
-    elif last_pt.exists():
-        shutil.copy2(last_pt, dest_best_pt)
-        logger.info(f"Copied last model checkpoint to: {dest_best_pt}")
+    if not best_pt.is_file():
+        raise FileNotFoundError(f"No best checkpoint produced at {best_pt}")
+    if YOLO(str(best_pt)).names != dict(enumerate(["D00", "D10", "D20", "D40"])):
+        raise ValueError("Unexpected class order in trained checkpoint")
+    with best_pt.open("rb") as src, dest_best_pt.open("xb") as dst:
+        shutil.copyfileobj(src, dst)
 
     # Record training metadata
     metadata = {
@@ -130,6 +139,8 @@ def train_road_damage_model(
         "training_duration_seconds": round(duration_sec, 2),
         "base_model": base_model,
         "epochs_requested": epochs,
+        "freeze": freeze,
+        "seed": seed,
         "batch_size": batch_size,
         "image_size": img_size,
         "device": device,
@@ -163,6 +174,7 @@ def main():
     parser.add_argument("--artifact-dir", type=str, default="backend/app/ml/artifacts", help="Artifact destination.")
     parser.add_argument("--patience", type=int, default=10, help="Early stopping patience.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
+    parser.add_argument("--freeze", type=int, default=0, help="Number of initial layers to freeze.")
     args = parser.parse_args()
 
     train_road_damage_model(
@@ -177,6 +189,7 @@ def main():
         artifact_dir=args.artifact_dir,
         patience=args.patience,
         seed=args.seed,
+        freeze=args.freeze,
     )
 
 

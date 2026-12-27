@@ -176,7 +176,7 @@ def convert_dataset(
         raise FileNotFoundError(f"RDD dataset directory does not exist: {rdd_root}")
 
     # Discover XML annotations
-    xml_files = list(rdd_root.rglob("*.xml"))
+    xml_files = sorted(rdd_root.rglob("*.xml"))
     if not xml_files:
         raise FileNotFoundError(f"No XML annotation files found in: {rdd_root}")
 
@@ -194,26 +194,15 @@ def convert_dataset(
 
     logger.info(f"Processing {len(xml_files)} XML annotation files.")
 
-    # Prepare YOLO destination directories (clean prior contents to prevent stale artifacts)
-    def _clean_folder(folder: Path):
-        folder.mkdir(parents=True, exist_ok=True)
-        try:
-            with os.scandir(folder) as it:
-                for entry in it:
-                    if entry.is_file():
-                        try:
-                            os.unlink(entry.path)
-                        except Exception:
-                            pass
-        except Exception:
-            pass
-
+    # Never clear an existing dataset or write labels into the raw tree.
+    if output_dir == rdd_root or rdd_root in output_dir.parents:
+        raise ValueError("Choose an output directory outside the raw dataset.")
+    if output_dir.exists() and any(output_dir.iterdir()):
+        raise FileExistsError(f"Choose a new or empty YOLO output directory: {output_dir}")
     splits = ["train", "val", "test"]
     for split in splits:
-        img_sdir = output_dir / "images" / split
-        lbl_sdir = output_dir / "labels" / split
-        _clean_folder(img_sdir)
-        _clean_folder(lbl_sdir)
+        for kind in ("images", "labels"):
+            (output_dir / kind / split).mkdir(parents=True)
 
     seen_hashes: Dict[str, str] = {}
     valid_samples: List[Dict] = []

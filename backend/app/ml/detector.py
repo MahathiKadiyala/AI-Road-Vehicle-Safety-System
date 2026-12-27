@@ -138,19 +138,12 @@ class RoadDamageDetector:
             logger.info(f"Loading Road Damage YOLO model from: {resolved_path}")
             model = YOLO(str(resolved_path))
 
-            # Strictly verify that weights are for road distress and NOT generic COCO
-            # COCO class 0 is 'person', whereas Road Damage class 0 is 'D00' or distress
-            model_names = model.names if hasattr(model, "names") else {}
-            if model_names:
-                names_values = list(model_names.values())
-                # If model is default COCO containing 'person' or 'bicycle', reject
-                if "person" in names_values or "bicycle" in names_values:
-                    self._load_error = (
-                        "Invalid model: The provided checkpoint contains generic COCO classes "
-                        "(e.g., 'person', 'bicycle') instead of Road Distress classes (D00, D10, D20, D40). "
-                        "Generic models must never be substituted for road damage detection."
-                    )
-                    raise ModelUnavailableError(self._load_error)
+            expected = {idx: item["code"] for idx, item in TARGET_CLASSES_MAP.items()}
+            if getattr(model, "names", None) != expected:
+                raise ModelUnavailableError(
+                    "Invalid checkpoint: expected D00, D10, D20, D40 in that order. "
+                    "Models with generic COCO classes or mismatched labels are unsupported."
+                )
 
             self._model = model
             self._load_error = None
@@ -243,6 +236,7 @@ class RoadDamageDetector:
         results = self._model.predict(
             source=str(img_path),
             conf=conf_thr,
+            imgsz=settings.DAMAGE_IMAGE_SIZE,
             device=self.device,
             verbose=False,
         )
