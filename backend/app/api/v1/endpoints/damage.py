@@ -3,6 +3,7 @@
 Provides automated road distress inference for uploaded images, returning structured
 detections, bounding boxes, advisory severity recommendations, and rendered visualizations.
 """
+import asyncio
 import logging
 from typing import Optional
 
@@ -27,7 +28,7 @@ router = APIRouter(prefix="/damage", tags=["Road Distress Detection"])
 )
 async def get_damage_model_status():
     """Retrieve operational status, weights file presence, and target classes of the YOLO model."""
-    return detector_service.get_status()
+    return await asyncio.to_thread(detector_service.get_status)
 
 
 @router.post(
@@ -50,7 +51,7 @@ async def detect_road_damage(
     to ensure the asynchronous FastAPI event loop is never blocked.
     """
     # 1. Fast model availability check
-    status_info = detector_service.get_status()
+    status_info = await asyncio.to_thread(detector_service.get_status)
     if not status_info.available:
         logger.warning(f"Detection request rejected: {status_info.details}")
         raise HTTPException(

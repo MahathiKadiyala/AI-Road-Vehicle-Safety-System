@@ -68,6 +68,16 @@ def test_target_classes_mapping():
 
 # ── Step 2: Model Status API Tests ──────────────────────────────────────────
 
+@pytest.fixture(autouse=True)
+def isolate_detector_cache(monkeypatch, tmp_path):
+    """Keep API tests independent of installed weights and earlier requests."""
+    from app.ml.detector import detector_service
+
+    monkeypatch.setattr(detector_service, "_model", None)
+    monkeypatch.setattr(detector_service, "_load_error", None)
+    monkeypatch.setattr(detector_service, "model_path_str", str(tmp_path / "absent.pt"))
+
+
 @pytest.mark.asyncio
 async def test_damage_status_endpoint():
     """Test GET /api/v1/damage/status returns structured metadata."""
@@ -186,6 +196,7 @@ async def test_successful_detection_with_mocked_yolo(tmp_path):
                     result = response.json()
 
                     assert result["success"] is True
+                    mock_model.predict.assert_called_once()
                     assert result["detections_count"] == 1
                     assert len(result["detections"]) == 1
 

@@ -5,6 +5,7 @@ and explicit model availability checks.
 """
 import asyncio
 import logging
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -67,6 +68,7 @@ class RoadDamageDetector:
         self.model_path_str = model_path or settings.ROAD_DAMAGE_MODEL_PATH
         self.device = device or settings.ML_DEVICE
         self._model = None
+        self._lock = threading.RLock()
         self._load_attempted = False
         self._load_error: Optional[str] = None
 
@@ -124,6 +126,10 @@ class RoadDamageDetector:
 
     def _ensure_loaded(self):
         """Lazy load the YOLO model weights and verify classes."""
+        with self._lock:
+            self._load_checkpoint()
+
+    def _load_checkpoint(self):
         if self._model is not None:
             return
 
@@ -134,9 +140,17 @@ class RoadDamageDetector:
 
         try:
             from ultralytics import YOLO
+            if self.device == "cpu":
+                import cv2
+                import torch
+                torch.set_num_threads(1)
+                cv2.setNumThreads(1)
 
             logger.info(f"Loading Road Damage YOLO model from: {resolved_path}")
             model = YOLO(str(resolved_path))
+            if self.device == "cpu":
+                # Ultralytics selects a new thread count when it initializes the predictor.
+                model.add_callback("on_predict_start", lambda _: torch.set_num_threads(1))
 
             expected = {idx: item["code"] for idx, item in TARGET_CLASSES_MAP.items()}
             if getattr(model, "names", None) != expected:
@@ -233,13 +247,14 @@ class RoadDamageDetector:
         start_time = time.perf_counter()
 
         # Run inference
-        results = self._model.predict(
-            source=str(img_path),
-            conf=conf_thr,
-            imgsz=settings.DAMAGE_IMAGE_SIZE,
-            device=self.device,
-            verbose=False,
-        )
+        with self._lock:
+            results = self._model.predict(
+                source=str(img_path),
+                conf=conf_thr,
+                imgsz=settings.DAMAGE_IMAGE_SIZE,
+                device=self.device,
+                verbose=False,
+            )
 
         latency_ms = (time.perf_counter() - start_time) * 1000.0
 
