@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Any
 from uuid import uuid4
 
 import numpy as np
+from app.ml.risk import recurrence
 
 from app.schemas.risk import (
     RiskModelStatusResponse,
@@ -47,6 +48,8 @@ class AccidentRiskPredictor:
             return self.custom_artifact_path
 
         candidates = [
+            Path(__file__).parent.parent / "artifacts" / "karnataka_extended.json",
+            Path(__file__).parent.parent / "artifacts" / "karnataka_recurrence.json",
             Path(__file__).parent.parent / "artifacts" / "accident_risk_model.json",
             Path(__file__).parent.parent / "artifacts" / "accident_risk_xgb.json",
             Path("backend/app/ml/artifacts/accident_risk_model.json"),
@@ -70,6 +73,24 @@ class AccidentRiskPredictor:
 
     def get_status(self) -> RiskModelStatusResponse:
         """Return diagnostic status of the accident-risk prediction pipeline."""
+        if self._resolve_artifact_path().name in {"karnataka_recurrence.json", "karnataka_extended.json"}:
+            try:
+                model = self._ensure_loaded()
+                if (model["model_version"] != recurrence.VERSION or not model["cells"]
+                        or len(model["weights"]) != len(recurrence.FEATURES)):
+                    raise ValueError("Invalid regional model")
+                return RiskModelStatusResponse(
+                    available=True, status="MODEL_AVAILABLE", model_version=recurrence.VERSION,
+                    model_architecture="Logistic regression on historical grid counts",
+                    dataset_provenance=model["source"], training_date=model["training_date"],
+                    evaluation_metrics=model["test_2023"], details=recurrence.NOTICE,
+                    features_expected=recurrence.FEATURES,
+                )
+            except (ModelUnavailableError, KeyError, ValueError, TypeError):
+                return RiskModelStatusResponse(
+                    available=False, status="MODEL_UNAVAILABLE", details="Invalid regional model.",
+                    features_expected=recurrence.FEATURES,
+                )
         missing_pkgs = self._check_dependencies()
         artifact_path = self._resolve_artifact_path()
         artifact_exists = artifact_path.exists() and artifact_path.is_file()
@@ -166,6 +187,8 @@ class AccidentRiskPredictor:
     ) -> RiskPredictionResponse:
         """Internal synchronous prediction execution."""
         artifact = self._ensure_loaded()
+        if artifact.get("model_version") == recurrence.VERSION:
+            return recurrence.predict(artifact, request, spatial_density_data)
         feature_names: List[str] = artifact.get("feature_names", [])
         scaler_params: Dict[str, Dict[str, float]] = artifact.get("scaler_params", {})
         cat_vocabs: Dict[str, List[str]] = artifact.get("cat_vocabs", {})

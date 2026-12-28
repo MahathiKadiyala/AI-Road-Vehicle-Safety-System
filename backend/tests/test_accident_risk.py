@@ -405,7 +405,8 @@ async def test_predict_risk_spatial_failure_graceful_fallback(monkeypatch):
         detail = data.get("detail", {})
         density = detail.get("spatial_hazard_density", {})
         assert density.get("total_hazards") == 0
-        assert "Spatial query unavailable" in density.get("note", "")
+        assert density["note"] == "Nearby reports unavailable."
+        assert "Simulated PostGIS connection loss" not in resp.text
 
 
 @pytest.mark.asyncio
@@ -575,3 +576,10 @@ async def test_reproducible_risk_training_pipeline_and_predictor(tmp_path):
     assert pred_resp.risk_tier in ("Low", "Medium", "High", "Critical")
     assert len(pred_resp.feature_contributions) > 0
     assert any(f.feature_name == "vehicle_safety_score" for f in pred_resp.feature_contributions)
+
+
+@pytest.fixture(autouse=True)
+def isolate_untrained_api(monkeypatch, tmp_path):
+    """Exercise unavailable-model behavior even with installed local weights."""
+    monkeypatch.setattr(risk_predictor, "custom_artifact_path", tmp_path / "missing.json")
+    monkeypatch.setattr(risk_predictor, "_artifact_data", None)

@@ -66,7 +66,7 @@ async def predict_accident_risk(
         density_summary = {
             "total_hazards": 0,
             "density_per_sqkm": 0.0,
-            "note": f"Spatial query unavailable: {exc}",
+            "note": "Nearby reports unavailable.",
         }
 
     # 2. Check model availability
