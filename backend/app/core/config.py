@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     DAMAGE_IMAGE_SIZE: int = Field(default=320, ge=32, le=2048, multiple_of=32)
     DAMAGE_CONFIDENCE_THRESHOLD: float = 0.25
 
-    # Route analysis (mock is opt-in; OSRM remains a future local adapter)
+    # Local OSRM or an explicitly configured demo service.
     ROUTING_PROVIDER: Literal["disabled", "mock", "osrm"] = "disabled"
     OSRM_BASE_URL: str = "http://127.0.0.1:5000"
-    ROUTING_HTTP_TIMEOUT_SECONDS: float = Field(default=3.0, gt=0.0, le=60.0)
+    ROUTING_HTTP_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=60.0)
     ROUTE_CORRIDOR_WIDTH_METERS: float = Field(default=30.0, ge=1.0, le=1000.0)
     ROUTE_HAZARD_RESULT_LIMIT: int = Field(default=100, ge=1, le=500)
 

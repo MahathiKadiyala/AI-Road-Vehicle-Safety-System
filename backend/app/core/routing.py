@@ -1,5 +1,9 @@
 """Routing-provider boundary and explicitly selected development fixtures."""
+import asyncio
 import math
+import time
+
+import httpx
 from typing import List, Optional, Protocol, Sequence
 
 from pydantic import ValidationError
@@ -115,6 +119,45 @@ class MockRoutingProvider:
         return routes
 
 
+class OSRMProvider:
+    provider_id = "osrm"
+    is_mock = False
+    warning = None
+    _lock = asyncio.Lock()
+    _last_request = 0.0
+
+    async def get_routes(self, origin, destination, alternative_count):
+        points = ";".join(f"{p.longitude:.6f},{p.latitude:.6f}" for p in (origin, destination))
+        base = settings.OSRM_BASE_URL.rstrip("/")
+        url = f"{base}/route/v1/driving/{points}"
+        params = {"geometries": "geojson", "overview": "full", "steps": "false",
+                  "alternatives": "true" if alternative_count > 1 else "false",
+                  "generate_hints": "false"}
+        try:
+            async with httpx.AsyncClient(timeout=settings.ROUTING_HTTP_TIMEOUT_SECONDS,
+                                         headers={"User-Agent": "RoadSafety-Karnataka/1.0"}) as client:
+                if base.startswith("https://routing.openstreetmap.de/"):
+                    async with self._lock:
+                        await asyncio.sleep(max(0, 1.05 - (time.monotonic() - self._last_request)))
+                        type(self)._last_request = time.monotonic()
+                        response = await client.get(url, params=params)
+                else:
+                    response = await client.get(url, params=params)
+            data = response.json()
+            if data.get("code") in ("NoRoute", "NoSegment"):
+                raise RoutingProviderUnavailableError("No driving route found. Move the pins closer to a road.", "NO_ROUTE_FOUND")
+            response.raise_for_status()
+            if data.get("code") != "Ok" or not isinstance(data.get("routes"), list):
+                raise ValueError("Invalid routing response")
+            return [RouteCandidate(
+                route_id=f"osrm-{rank}", provider_id=self.provider_id, provider_rank=rank,
+                is_mock=False, distance_meters=item["distance"],
+                estimated_duration_seconds=item["duration"], geometry=item["geometry"],
+            ) for rank, item in enumerate(data["routes"][:alternative_count], 1)]
+        except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise RoutingProviderUnavailableError("Driving routes are currently unavailable.") from exc
+
+
 def get_routing_provider() -> RoutingProvider:
     """Build only the explicitly configured provider; never fall back to mock."""
 
@@ -130,9 +173,7 @@ def get_routing_provider() -> RoutingProvider:
             )
         return MockRoutingProvider()
     if settings.ROUTING_PROVIDER == "osrm":
-        raise RoutingProviderUnavailableError(
-            "OSRM is configured but its adapter is not implemented in this phase."
-        )
+        return OSRMProvider()
     raise RoutingProviderUnavailableError("No routing provider is enabled.")
 
 

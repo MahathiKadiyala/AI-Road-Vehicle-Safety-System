@@ -43,7 +43,7 @@ def get_selected_routing_provider() -> RoutingProvider:
 @router.post(
     "/analyze",
     response_model=RouteAnalysisResponse,
-    summary="Generate route fixtures and match reported hazards",
+    summary="Compare driving routes and match reported hazards",
 )
 async def analyze_routes(
     request: RouteAnalysisRequest,

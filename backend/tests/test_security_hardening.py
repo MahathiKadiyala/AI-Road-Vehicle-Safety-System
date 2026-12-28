@@ -198,8 +198,10 @@ def test_delete_image_file_path_containment():
 # ==============================================================================
 
 @pytest.mark.asyncio
-async def test_risk_prediction_endpoint_unavailable_honesty():
+async def test_risk_prediction_endpoint_unavailable_honesty(monkeypatch, tmp_path):
     """Verify risk prediction endpoint returns HTTP 503 when weights are not present."""
+    from app.ml.risk.predictor import risk_predictor
+    monkeypatch.setattr(risk_predictor, "custom_artifact_path", tmp_path / "missing.json")
     transport = ASGITransport(app=app)
     payload = {
         "latitude": 12.9716,

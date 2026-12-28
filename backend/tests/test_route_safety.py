@@ -41,6 +41,38 @@ REQUEST_BODY = {
 }
 
 
+@pytest.mark.asyncio
+async def test_osrm_coordinates_and_alternatives(monkeypatch):
+    monkeypatch.setattr(routing.settings, "OSRM_BASE_URL", "http://localhost:5000")
+    coordinates = [[77.5946, 12.9716], [77.6046, 12.9816]]
+    candidate = {"distance": 1800, "duration": 280,
+                 "geometry": {"type": "LineString", "coordinates": coordinates}}
+    response = SimpleNamespace(json=lambda: {"code": "Ok", "routes": [candidate, candidate]},
+                               raise_for_status=lambda: None)
+    get = AsyncMock(return_value=response)
+    monkeypatch.setattr(AsyncClient, "get", get)
+    routes = await routing.OSRMProvider().get_routes(ORIGIN, DESTINATION, 1)
+    assert len(routes) == 1 and not routes[0].is_mock
+    assert routes[0].geometry.coordinates == list(map(tuple, coordinates))
+    assert get.await_args.args[0].endswith("/77.594600,12.971600;77.604600,12.981600")
+    assert get.await_args.kwargs["params"]["alternatives"] == "false"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data,code", [
+    ({"code": "NoRoute"}, "NO_ROUTE_FOUND"),
+    ({"code": "NoSegment"}, "NO_ROUTE_FOUND"),
+    ({"code": "Ok", "routes": [{}]}, "ROUTING_UNAVAILABLE"),
+])
+async def test_osrm_failure_does_not_invent_routes(monkeypatch, data, code):
+    monkeypatch.setattr(routing.settings, "OSRM_BASE_URL", "http://localhost:5000")
+    response = SimpleNamespace(json=lambda: data, raise_for_status=lambda: None)
+    monkeypatch.setattr(AsyncClient, "get", AsyncMock(return_value=response))
+    with pytest.raises(RoutingProviderUnavailableError) as err:
+        await routing.OSRMProvider().get_routes(ORIGIN, DESTINATION, 2)
+    assert err.value.code == code
+
+
 class _Result:
     def __init__(self, rows=(), scalar=None):
         self._rows = list(rows)
@@ -147,7 +179,9 @@ def test_provider_output_validation_rejects_bad_geometry_and_no_routes():
 
 def test_configured_provider_never_silently_falls_back_to_mock(monkeypatch):
     monkeypatch.setattr(routing.settings, "ROUTING_PROVIDER", "osrm")
-    with pytest.raises(RoutingProviderUnavailableError, match="adapter is not implemented"):
+    assert isinstance(routing.get_routing_provider(), routing.OSRMProvider)
+    monkeypatch.setattr(routing.settings, "ROUTING_PROVIDER", "disabled")
+    with pytest.raises(RoutingProviderUnavailableError, match="No routing provider"):
         routing.get_routing_provider()
 
     monkeypatch.setattr(routing.settings, "ROUTING_PROVIDER", "mock")
