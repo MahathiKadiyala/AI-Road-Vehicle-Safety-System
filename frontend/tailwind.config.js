@@ -1,3 +1,8 @@
+const petrol = {
+  50: '#eaf6f4', 100: '#ceede8', 200: '#a7dad4', 300: '#76c4bd', 400: '#40aaa5',
+  500: '#168983', 600: '#087672', 700: '#076761', 800: '#105351', 900: '#103b40', 950: '#092d32',
+};
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: [
@@ -7,15 +12,8 @@ export default {
   theme: {
     extend: {
       colors: {
-        brand: {
-          50: '#eff6ff',
-          100: '#dbeafe',
-          200: '#bfdbfe',
-          500: '#3b82f6',
-          600: '#2563eb',
-          700: '#1d4ed8',
-          900: '#1e3a8a',
-        },
+        brand: petrol,
+        blue: petrol,
         hazard: {
           low: '#10b981',
           medium: '#f59e0b',

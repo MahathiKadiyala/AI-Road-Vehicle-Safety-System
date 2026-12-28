@@ -26,6 +26,37 @@ import {
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
 const DEFAULT_REQUEST_TIMEOUT_MS = 8000;
+
+export type RoutePoint = [number, number]; // latitude, longitude
+export interface RouteComparison {
+  is_mock: boolean;
+  corridor_width_meters: number;
+  routes: Array<{
+    route_id: string;
+    distance_meters: number;
+    estimated_duration_seconds: number;
+    geometry: { coordinates: [number, number][] };
+    hazard_evidence: {
+      state: 'available' | 'unavailable';
+      returned_count: number | null;
+      has_more: boolean | null;
+      missing_geometry_count: number | null;
+      hazards: Array<{ id: string; title: string; latitude: number; longitude: number; severity: string }> | null;
+    };
+  }>;
+}
+
+export async function compareRoutes(from: RoutePoint, to: RoutePoint): Promise<RouteComparison> {
+  const point = ([latitude, longitude]: RoutePoint) => ({ latitude, longitude });
+  const response = await resilientFetch(`${API_BASE_URL}/api/v1/routes/analyze`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ origin: point(from), destination: point(to), alternative_count: 3 }),
+    timeoutMs: 20000,
+  });
+  if (!response.ok) throw await makeApiRequestError(response, 'Could not load routes.');
+  return response.json();
+}
 export const TOKEN_STORAGE_KEY = 'roadsafety_auth_token';
 
 export type ApiErrorKind =

@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
-  Cpu,
   FileText,
   ImageIcon,
   Loader2,
@@ -134,7 +133,6 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const modelStatusAvailable = Boolean(modelStatus?.available && modelStatus.weights_present);
   const modelKnownUnavailable = Boolean(
     modelStatus && (!modelStatus.available || !modelStatus.weights_present)
   ) || Boolean(inferenceUnavailableMessage);
@@ -185,30 +183,6 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
     });
   };
 
-  const statusLabel = loadingStatus
-    ? 'Checking availability'
-    : modelStatusError
-    ? 'Status check failed'
-    : inferenceUnavailableMessage
-    ? 'Inference unavailable'
-    : modelStatusAvailable
-    ? 'Available'
-    : modelStatus && !modelStatus.weights_present
-    ? 'Weights missing'
-    : modelStatus
-    ? 'Model unavailable'
-    : 'Unknown';
-
-  const statusVariant: 'success' | 'warning' | 'danger' | 'neutral' = loadingStatus
-    ? 'neutral'
-    : modelStatusError || inferenceUnavailableMessage || (modelStatus && !modelStatus.weights_present)
-    ? 'danger'
-    : modelStatusAvailable
-    ? 'success'
-    : modelStatus
-    ? 'warning'
-    : 'neutral';
-
   const annotatedImageUrl = result?.annotated_image_url
     ? getHazardImageUrl(result.annotated_image_url) || result.annotated_image_url
     : null;
@@ -218,11 +192,6 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
 
   return (
     <div className="space-y-6">
-      <header className="space-y-2">
-        <h1 className="ui-page-title">Road Damage Detection</h1>
-        <p className="ui-body">Upload road images to identify and classify visible road damage.</p>
-      </header>
-
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(20rem,0.8fr)]">
         <section className="ui-card min-w-0 space-y-4">
           <div className="flex items-center gap-3">
@@ -230,8 +199,8 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
               <ImageIcon className="h-5 w-5 text-blue-700" aria-hidden="true" />
             </div>
             <div>
-              <h2 className="ui-section-title">Image workspace</h2>
-              <p className="ui-secondary mt-1">Upload one clear road image for analysis.</p>
+              <h2 className="ui-section-title">Road photo</h2>
+              <p className="ui-secondary mt-1">Use a clear, well-lit image.</p>
             </div>
           </div>
 
@@ -326,67 +295,18 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
         </section>
 
         <div className="space-y-6">
-          <section className="ui-card space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <Cpu className="h-5 w-5 text-blue-700" aria-hidden="true" />
-                <h2 className="ui-card-title">Model availability</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => void loadModelStatus()}
-                disabled={loadingStatus || analyzing}
-                className="ui-button ui-button-outline"
-              >
-                <RefreshCw className={`h-5 w-5 ${loadingStatus ? 'animate-spin' : ''}`} aria-hidden="true" />
-                {modelStatusError || modelKnownUnavailable ? 'Check again' : 'Refresh status'}
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+            <strong>Experimental detector.</strong> It misses most damage. Check the photo yourself before reporting.
+          </div>
+          {(modelStatusError || modelKnownUnavailable || inferenceUnavailableMessage) && (
+            <div role="alert" className="ui-state ui-state-error">
+              <p>Photo analysis is unavailable.</p>
+              <button type="button" className="ui-button ui-button-outline" disabled={loadingStatus || analyzing}
+                onClick={() => void loadModelStatus()}>
+                <RefreshCw size={16} /> Check again
               </button>
             </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <StatusBadge status={statusLabel} variant={statusVariant} />
-              {modelStatus?.device && (
-                <span className="ui-secondary">Execution device: {modelStatus.device.toUpperCase()}</span>
-              )}
-            </div>
-
-            {loadingStatus && (
-              <p role="status" className="ui-secondary">Checking the model status endpoint.</p>
-            )}
-
-            {modelStatusError && (
-              <div role="alert" className="ui-state ui-state-error">
-                <p className="font-semibold">Model availability could not be checked.</p>
-                <p className="mt-1 break-words">{modelStatusError}</p>
-                <p className="mt-2">This request failure does not confirm that model weights are missing.</p>
-              </div>
-            )}
-
-            {!loadingStatus && !modelStatusError && modelStatus && !modelStatusAvailable && (
-              <div role="status" className={`ui-state ${modelStatus.weights_present ? 'ui-state-loading' : 'ui-state-error'}`}>
-                <p className="font-semibold">
-                  {modelStatus.weights_present
-                    ? 'The model is not currently available for inference.'
-                    : 'Road-damage model weights are unavailable.'}
-                </p>
-                <p className="mt-1 break-words">
-                  {modelStatus.details || (
-                    modelStatus.weights_present
-                      ? 'The status endpoint reports that the model is not ready.'
-                      : 'The status endpoint confirms the configured model weights are not present.'
-                  )}
-                </p>
-              </div>
-            )}
-
-            {inferenceUnavailableMessage && (
-              <div role="alert" className="ui-state ui-state-error">
-                <p className="font-semibold">The model cannot currently perform inference.</p>
-                <p className="mt-1 break-words">{inferenceUnavailableMessage}</p>
-                <p className="mt-2">Check model availability before trying again.</p>
-              </div>
-            )}
-          </section>
+          )}
 
           <section className="ui-card space-y-4">
             <div className="flex items-center gap-3">
@@ -415,16 +335,6 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
             <div className="flex justify-between text-sm text-slate-600">
               <span>10%</span>
               <span>80%</span>
-            </div>
-
-            <div className="border-t border-slate-100 pt-4">
-              <h3 className="ui-label mb-2">Supported damage classes</h3>
-              <ul className="grid grid-cols-1 gap-2 text-sm text-slate-700 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
-                <li><strong className="font-mono text-blue-800">D00</strong> — Longitudinal crack</li>
-                <li><strong className="font-mono text-blue-800">D10</strong> — Transverse crack</li>
-                <li><strong className="font-mono text-blue-800">D20</strong> — Alligator crack</li>
-                <li><strong className="font-mono text-blue-800">D40</strong> — Pothole</li>
-              </ul>
             </div>
 
             <button
@@ -456,7 +366,7 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
         </div>
       </div>
 
-      <section aria-labelledby="detection-results-title" className="ui-card space-y-5">
+      <section hidden={!result} aria-labelledby="detection-results-title" className="ui-card space-y-5">
         <header className="flex items-center gap-3 border-b border-slate-100 pb-4">
           <ImageIcon className="h-5 w-5 text-blue-700" aria-hidden="true" />
           <h2 id="detection-results-title" className="ui-section-title">Detection results</h2>
@@ -468,7 +378,8 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
             <p className="ui-secondary mt-2">Upload an image and select Analyze Image to see returned detections.</p>
           </div>
         ) : (
-          <div className="space-y-5">
+          <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr] items-start">
+            <details className="lg:col-span-2"><summary>Analysis details</summary>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <ResultDetail label="Detections" value={`${result.detections_count}`} />
               <ResultDetail label="Inference time" value={`${result.inference_time_ms} ms`} />
@@ -479,6 +390,7 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
               />
             </div>
 
+            </details>
             {resultImageUrl && (
               <div className="space-y-3">
                 {annotatedImageUrl && (
@@ -489,7 +401,7 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
                       aria-pressed={viewMode === 'annotated'}
                       className={`ui-button ${viewMode === 'annotated' ? 'ui-button-primary' : 'ui-button-outline'}`}
                     >
-                      Annotated image
+                      Detected
                     </button>
                     <button
                       type="button"
@@ -497,7 +409,7 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
                       aria-pressed={viewMode === 'original'}
                       className={`ui-button ${viewMode === 'original' ? 'ui-button-primary' : 'ui-button-outline'}`}
                     >
-                      Original image
+                      Original
                     </button>
                   </div>
                 )}
@@ -511,6 +423,7 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
               </div>
             )}
 
+            <div className="space-y-3">
             {result.detections_count !== result.detections.length && (
               <div role="alert" className="ui-state ui-state-error">
                 The API reported {result.detections_count} detections but returned {result.detections.length} detection items.
@@ -520,12 +433,12 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
             {result.detections.length === 0 && result.detections_count === 0 ? (
               <div className="ui-state ui-state-success flex items-center gap-3">
                 <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" />
-                No damage detections were returned for this image at the selected threshold.
+                No matches at this threshold. Damage may still be present.
               </div>
             ) : (
               <div className="space-y-3">
                 <h3 className="ui-card-title">Detected damage</h3>
-                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4">
                   {result.detections.map((detection, index) => {
                     const boxLabel = detection.box.pixel_box
                       ? `Pixel bounds: ${detection.box.pixel_box.join(', ')}`
@@ -545,7 +458,7 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
                         <p className="text-sm text-slate-700">
                           Suggested severity: <span className="font-semibold capitalize">{detection.suggested_severity}</span>
                         </p>
-                        <p className="break-words font-mono text-sm text-slate-600">{boxLabel}</p>
+                        <details><summary>Bounds</summary>{boxLabel}</details>
                         {onPrefillHazard && (
                           <button
                             type="button"
@@ -553,7 +466,7 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
                             className="ui-button ui-button-outline"
                           >
                             <FileText className="h-5 w-5 text-blue-700" aria-hidden="true" />
-                            Prefill hazard report
+                            Report hazard
                           </button>
                         )}
                       </article>
@@ -563,7 +476,7 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
               </div>
             )}
 
-            {result.detections.length > 0 && onPrefillHazard && (
+            {result.detections.length > 1 && onPrefillHazard && (
               <button
                 type="button"
                 onClick={() => handlePrefillReport()}
@@ -580,6 +493,7 @@ export const DamageDetectionView: React.FC<DamageDetectionViewProps> = ({ onPref
                 <p>{result.disclaimer}</p>
               </div>
             )}
+            </div>
           </div>
         )}
       </section>

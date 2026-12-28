@@ -1,3 +1,6 @@
+import { MapContainer } from '../map/MapContainer';
+import { CityForecastPanel } from './CityForecastPanel';
+import { defaultPlace, places } from '../../locations';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   ShieldAlert,
@@ -48,8 +51,8 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
   const [predictionModelUnavailable, setPredictionModelUnavailable] = useState(false);
 
   // Form parameters
-  const [latitude, setLatitude] = useState<number>(initialLat ?? 12.9716);
-  const [longitude, setLongitude] = useState<number>(initialLon ?? 77.5946);
+  const [latitude, setLatitude] = useState<number>(initialLat ?? defaultPlace.lat);
+  const [longitude, setLongitude] = useState<number>(initialLon ?? defaultPlace.lon);
   const [roadClass, setRoadClass] = useState<string>('urban_arterial');
   const [speedLimit, setSpeedLimit] = useState<number>(50);
   const [surface, setSurface] = useState<string>('dry');
@@ -212,8 +215,61 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
     ? 'Backend unavailable'
     : 'Prediction request failed';
 
+  if (modelStatus?.model_version === 'ka-recurrence-v1') {
+    return <div className="space-y-5">
+      <h1 className="ui-page-title">Crash history</h1>
+      <CityForecastPanel />
+      <div className="grid gap-4 lg:grid-cols-[minmax(20rem,2fr)_3fr]">
+      <div className="space-y-4">
+      <form className="ui-card space-y-4" onSubmit={handlePredict}>
+        <h2 className="ui-section-title">Check an area</h2>
+        <p className="ui-secondary">Check nearby hazard reports in Andhra Pradesh. Local crash estimates cover Karnataka only.</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="ui-label">Latitude
+            <input className="ui-control" type="number" required min="-90" max="90" step="any"
+              disabled={predicting} value={Number.isFinite(latitude) ? latitude : ''}
+              onChange={e=>{setPrediction(null);setLatitude(e.target.valueAsNumber);}} />
+          </label>
+          <label className="ui-label">Longitude
+            <input className="ui-control" type="number" required min="-180" max="180" step="any"
+              disabled={predicting} value={Number.isFinite(longitude) ? longitude : ''}
+              onChange={e=>{setPrediction(null);setLongitude(e.target.valueAsNumber);}} />
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button type="submit" disabled={predicting || !!inputValidationError} className="ui-button ui-button-primary">
+            {predicting ? 'Checking…' : 'Check area'}
+          </button>
+        </div>
+        {predictError && <p role="alert" className="text-rose-700">{predictError}</p>}
+      </form>
+      {prediction && <section className="ui-card space-y-3" aria-live="polite">
+        {prediction.risk_score === null ? <p>{prediction.risk_score_interpretation}</p> : <>
+          <p className="text-3xl font-bold text-blue-700">{prediction.risk_score}%</p>
+          <p>Estimated likelihood of two or more recorded crashes in 2024 in this roughly {prediction.features_used.grid_km ?? 1} km grid cell.</p>
+          {prediction.features_used.grid_km === 2 && <p className="text-sm text-amber-800">Wider area shown because local records are missing.</p>}
+          <p className="ui-secondary">2022 · {prediction.features_used.prior_year} reports &nbsp; 2023 · {prediction.features_used.recent_year} reports</p>
+        </>}
+        <p className="text-sm text-slate-600">Historical estimate only. Reporting is incomplete and individual trip risk is unknown.</p>
+        <p className="border-t pt-3">{prediction.spatial_hazard_density.note ||
+          `Active hazard reports within 1 km: ${prediction.spatial_hazard_density.total_hazards}`}</p>
+      </section>}
+      <a className="block text-xs underline text-slate-600" href="https://www.kaggle.com/datasets/shubham2703/karnataka-accident-dataset">Karnataka Accident Dataset · shubham2703 · CC BY-NC-SA 4.0</a>
+      </div>
+      <div className="relative z-0">
+        <MapContainer initialLat={Math.abs(latitude) <= 90 ? latitude : initialLat} initialLon={Math.abs(longitude) <= 180 ? longitude : initialLon} disabled={predicting}
+          onLocationSelect={(lat,lon) => {
+            if (predicting) return;
+            setPrediction(null); setLatitude(lat); setLongitude(lon);
+          }}/>
+      </div>
+      </div>
+    </div>;
+  }
+
   return (
     <div className="space-y-6">
+      <CityForecastPanel />
       {/* Header Banner */}
       <header className="ui-card space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-100">
@@ -320,28 +376,13 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <span className="ui-secondary">Location presets:</span>
-              <button
-                type="button"
-                onClick={() => { setLatitude(12.9716); setLongitude(77.5946); }}
-                className="ui-button ui-button-outline"
-              >
-                Central
-              </button>
-              <button
-                type="button"
-                onClick={() => { setLatitude(12.9345); setLongitude(77.6265); }}
-                className="ui-button ui-button-outline"
-              >
-                Koramangala
-              </button>
-              <button
-                type="button"
-                onClick={() => { setLatitude(12.9996); setLongitude(77.5710); }}
-                className="ui-button ui-button-outline"
-              >
-                Malleshwaram
-              </button>
+              {places.filter(p => p.zoom > 6).map(place => (
+                <button type="button" key={place.name} className="ui-button ui-button-outline"
+                  onClick={() => { setLatitude(place.lat); setLongitude(place.lon); }}>
+                  {place.name}
+                </button>
+              ))}
+
             </div>
           </div>
 
@@ -362,7 +403,7 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
                   max="90"
                   value={Number.isFinite(latitude) ? latitude : ''}
                   onChange={(e) => setLatitude(e.target.value === '' ? Number.NaN : parseFloat(e.target.value))}
-                  placeholder="e.g. 12.9716"
+                  placeholder="e.g. 16.5062"
                   aria-invalid={!Number.isFinite(latitude) || latitude < -90 || latitude > 90}
                   className={`ui-control font-mono ${!Number.isFinite(latitude) || latitude < -90 || latitude > 90 ? 'border-rose-400 bg-rose-50/30' : ''}`}
                   required
@@ -383,7 +424,7 @@ export const AccidentRiskView: React.FC<AccidentRiskViewProps> = ({
                   max="180"
                   value={Number.isFinite(longitude) ? longitude : ''}
                   onChange={(e) => setLongitude(e.target.value === '' ? Number.NaN : parseFloat(e.target.value))}
-                  placeholder="e.g. 77.5946"
+                  placeholder="e.g. 80.6480"
                   aria-invalid={!Number.isFinite(longitude) || longitude < -180 || longitude > 180}
                   className={`ui-control font-mono ${!Number.isFinite(longitude) || longitude < -180 || longitude > 180 ? 'border-rose-400 bg-rose-50/30' : ''}`}
                   required

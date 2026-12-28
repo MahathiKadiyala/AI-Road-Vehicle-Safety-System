@@ -176,7 +176,7 @@ export const AuthorityDashboardView: React.FC<AuthorityDashboardViewProps> = ({
           <Lock className="h-6 w-6" aria-hidden="true" />
         </div>
         <div className="space-y-2">
-          <h1 className="ui-page-title">Authority Console</h1>
+          <h1 className="ui-page-title">Authority console</h1>
           <h2 className="ui-card-title">Authority access required</h2>
           <p className="ui-secondary">
             Sign in with an authorized authority account to manage hazards and user roles.
@@ -200,10 +200,7 @@ export const AuthorityDashboardView: React.FC<AuthorityDashboardViewProps> = ({
     <div className="space-y-6">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h1 className="ui-page-title">Authority Console</h1>
-          <p className="ui-secondary mt-1">
-            Monitor reported road hazards, review submissions, and manage authorized users.
-          </p>
+          <h1 className="ui-page-title">Authority console</h1>
         </div>
         <button
           type="button"
@@ -216,7 +213,7 @@ export const AuthorityDashboardView: React.FC<AuthorityDashboardViewProps> = ({
         </button>
       </header>
 
-      <section aria-labelledby="authority-overview-heading" className="ui-page-section space-y-4">
+      <details className="ui-page-section space-y-4"><summary>Overview</summary>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 id="authority-overview-heading" className="ui-section-title">Overview</h2>
           {hazardMetricsAvailable && (
@@ -244,7 +241,7 @@ export const AuthorityDashboardView: React.FC<AuthorityDashboardViewProps> = ({
         <p className="ui-secondary">
           Counts reflect the currently loaded hazard list only; the request is limited to 100 records and these are not city-wide totals.
         </p>
-      </section>
+      </details>
 
       <nav aria-label="Authority sections" className="flex gap-2 rounded-xl border border-slate-200 bg-white p-2">
         <button
@@ -259,7 +256,7 @@ export const AuthorityDashboardView: React.FC<AuthorityDashboardViewProps> = ({
           }`}
         >
           <FileWarning className="h-4 w-4" aria-hidden="true" />
-          Hazard Management
+          Reports
         </button>
 
         <button
@@ -274,7 +271,7 @@ export const AuthorityDashboardView: React.FC<AuthorityDashboardViewProps> = ({
           }`}
         >
           <Users className="h-4 w-4" aria-hidden="true" />
-          User Management
+          Users
         </button>
       </nav>
 
@@ -397,7 +394,7 @@ export const AuthorityDashboardView: React.FC<AuthorityDashboardViewProps> = ({
               <p className="ui-secondary">Try a different search or role filter.</p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto" role="region" aria-label="User accounts" tabIndex={0}>
               <table className="ui-table min-w-[760px]">
                 <thead>
                   <tr>

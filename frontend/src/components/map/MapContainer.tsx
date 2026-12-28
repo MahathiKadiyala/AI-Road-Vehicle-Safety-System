@@ -1,3 +1,5 @@
+import type { NearbyHospital } from '../../types';
+import { defaultPlace, placeAt } from '../../locations';
 import React, { useState, useEffect, useRef } from 'react';
 import { MapContainer as LeafletMap, TileLayer, Marker, Popup, useMapEvents, useMap } from 'react-leaflet';
 import L from 'leaflet';
@@ -12,6 +14,8 @@ interface MapContainerProps {
   initialZoom?: number;
   onLocationSelect?: (lat: number, lon: number) => void;
   hazards?: Hazard[];
+  hospitals?: NearbyHospital[];
+  disabled?: boolean;
   focusHazard?: Hazard | null;
   onNavigateToRisk?: (lat: number, lon: number) => void;
   onNavigateToEmergency?: (lat: number, lon: number) => void;
@@ -33,7 +37,7 @@ const hazardStatusVariants: Record<HazardStatus, 'success' | 'warning' | 'danger
 };
 
 // Custom modern SVG marker for Leaflet using DivIcon (avoids broken PNG bundle issues)
-const createModernPin = (color: string = '#0284c7') => {
+const createModernPin = (color: string = '#086b69') => {
   return L.divIcon({
     className: 'custom-map-pin',
     html: `
@@ -110,7 +114,7 @@ const MapFlyTo: React.FC<{ lat: number; lon: number; zoom?: number }> = ({ lat, 
   return null;
 };
 
-const MapResizeHandler: React.FC = () => {
+export const MapResizeHandler: React.FC = () => {
   const map = useMap();
 
   useEffect(() => {
@@ -130,12 +134,27 @@ const MapResizeHandler: React.FC = () => {
   return null;
 };
 
+const hospitalIcon = L.divIcon({
+  className: 'rounded-full bg-red-700 text-white text-center font-bold border-2 border-white shadow',
+  html: '<span style="line-height:24px">H</span>', iconSize: [28,28],
+});
+
+function FollowPoint({lat, lon}: {lat:number; lon:number}) {
+  const map = useMap();
+  useEffect(() => {
+    if (map.getBounds().contains([lat,lon])) return;
+    const id = window.setTimeout(() => map.setView([lat,lon], 13, {animate:false}), 450);
+    return () => window.clearTimeout(id);
+  }, [lat,lon,map]);
+  return null;
+}
+
 export const MapContainer: React.FC<MapContainerProps> = ({
-  initialLat = 12.9716, // Bangalore default
-  initialLon = 77.5946,
-  initialZoom = 13,
+  initialLat = defaultPlace.lat,
+  initialLon = defaultPlace.lon,
+  initialZoom = placeAt(initialLat, initialLon)?.zoom ?? 13,
   onLocationSelect,
-  hazards = [],
+  hazards = [], hospitals = [], disabled = false,
   focusHazard,
   onNavigateToRisk,
   onNavigateToEmergency,
@@ -144,6 +163,9 @@ export const MapContainer: React.FC<MapContainerProps> = ({
     lat: initialLat,
     lon: initialLon,
   });
+  useEffect(() => {
+    setClickedCoord({lat: initialLat, lon: initialLon});
+  }, [initialLat, initialLon]);
   const hazardMarkers = useRef<Record<string, L.Marker | null>>({});
 
   useEffect(() => {
@@ -153,13 +175,14 @@ export const MapContainer: React.FC<MapContainerProps> = ({
   }, [focusHazard]);
 
   const handleMapClick = (lat: number, lon: number) => {
+    if (disabled) return;
     setClickedCoord({ lat, lon });
     if (onLocationSelect) {
       onLocationSelect(lat, lon);
     }
   };
 
-  const selectedLocationIcon = createModernPin('#0284c7');
+  const selectedLocationIcon = createModernPin('#086b69');
 
   return (
     <div
@@ -173,9 +196,10 @@ export const MapContainer: React.FC<MapContainerProps> = ({
         className="w-full h-full"
       >
         <MapResizeHandler />
+        {!focusHazard && <FollowPoint lat={initialLat} lon={initialLon} />}
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors'
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
           maxZoom={19}
         />
 
@@ -198,9 +222,6 @@ export const MapContainer: React.FC<MapContainerProps> = ({
                 <p className="font-mono text-sm text-slate-700">
                   {clickedCoord.lat.toFixed(5)}, {clickedCoord.lon.toFixed(5)}
                 </p>
-                <p className="ui-secondary border-t border-slate-200 pt-2">
-                  Use this point when creating a hazard report or starting a risk assessment.
-                </p>
                 {(onNavigateToRisk || onNavigateToEmergency) && (
                   <div className="border-t border-slate-200 pt-3 flex flex-col gap-2">
                     {onNavigateToRisk && (
@@ -210,7 +231,7 @@ export const MapContainer: React.FC<MapContainerProps> = ({
                         className="ui-button ui-button-outline w-full"
                       >
                         <ShieldAlert className="h-4 w-4 text-blue-600" />
-                        <span>Assess Corridor Risk Here</span>
+                        <span>Crash history</span>
                       </button>
                     )}
                     {onNavigateToEmergency && (
@@ -231,6 +252,11 @@ export const MapContainer: React.FC<MapContainerProps> = ({
         )}
 
         {/* Hazard report markers from backend */}
+        {hospitals.map(h => (
+          <Marker key={h.id} position={[h.latitude,h.longitude]} icon={hospitalIcon}>
+            <Popup>{h.name}</Popup>
+          </Marker>
+        ))}
         {hazards.map((hazard) => {
           const hazardPin = createHazardPin(hazard.severity);
           const imageUrl = getHazardImageUrl(hazard.image_url);

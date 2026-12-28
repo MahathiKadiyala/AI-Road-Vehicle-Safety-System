@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { HealthResponse, Hazard, HazardType, HazardSeverity, UserProfile } from './types';
 import {
   fetchHealthStatus,
@@ -14,6 +14,7 @@ import { Header } from './components/layout/Header';
 import { AuthModal } from './components/auth/AuthModal';
 import { HomeView } from './components/home/HomeView';
 import { MapContainer } from './components/map/MapContainer';
+import { RoutePlanner } from './components/map/RoutePlanner';
 import { HazardReportForm } from './components/hazards/HazardReportForm';
 import { HazardReportList } from './components/hazards/HazardReportList';
 import { DamageDetectionView } from './components/damage/DamageDetectionView';
@@ -22,9 +23,9 @@ import { AccidentRiskView } from './components/risk/AccidentRiskView';
 import { EmergencySupportView } from './components/emergency/EmergencySupportView';
 import { AuthorityDashboardView } from './components/authority/AuthorityDashboardView';
 import { SettingsView } from './components/settings/SettingsView';
-import { StatusBadge } from './components/common/StatusBadge';
+import { defaultPlace, placeAt } from './locations';
 import {
-  MapPin,
+  Plus,
   RefreshCw,
 } from 'lucide-react';
 
@@ -40,10 +41,18 @@ export const App: React.FC = () => {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [loadingHealth, setLoadingHealth] = useState<boolean>(true);
-  const [selectedCoord, setSelectedCoord] = useState<{ lat: number; lon: number }>({
-    lat: 12.9716,
-    lon: 77.5946
-  });
+  const [selectedCoord, setSelectedCoord] = useState<{ lat: number; lon: number }>(defaultPlace);
+  const [areaKey, setAreaKey] = useState(0);
+  const [showReports, setShowReports] = useState(false);
+  const [severity, setSeverity] = useState('');
+  const [kind, setKind] = useState('');
+  const zoom = placeAt(selectedCoord.lat, selectedCoord.lon)?.zoom ?? 13;
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    if (activeTab !== 'hazards') setShowReports(false);
+    if (activeTab !== 'map') setFocusHazard(null);
+  }, [activeTab]);
 
   // Cross-workflow state
   const [vehicleScore, setVehicleScore] = useState<number | null>(null);
@@ -79,19 +88,21 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const loadHazards = useCallback(async (onlyMyReports?: boolean) => {
+  const personalScope = !!currentUser && activeTab === 'hazards' && showReports && myReportsOnly;
+  const hazardRequest = useRef(0);
+  const loadHazards = useCallback(async () => {
+    const request = ++hazardRequest.current;
     setLoadingHazards(true);
     setHazardsError(null);
-    const filterMy = onlyMyReports !== undefined ? onlyMyReports : myReportsOnly;
     try {
-      const data = await fetchHazardReports({ limit: 100, my_reports: filterMy });
-      setHazards(data);
+      const data = await fetchHazardReports({ limit: 100, my_reports: personalScope });
+      if (request === hazardRequest.current) setHazards(data);
     } catch (err) {
-      setHazardsError(getApiErrorMessage(err));
+      if (request === hazardRequest.current) setHazardsError(getApiErrorMessage(err));
     } finally {
-      setLoadingHazards(false);
+      if (request === hazardRequest.current) setLoadingHazards(false);
     }
-  }, [myReportsOnly]);
+  }, [personalScope]);
 
   const handleToggleMyReports = (val: boolean) => {
     setMyReportsOnly(val);
@@ -116,32 +127,47 @@ export const App: React.FC = () => {
         });
     }
 
-    const healthInterval = setInterval(checkHealth, 30000);
+    const healthInterval = setInterval(() => {
+      if (!document.hidden) checkHealth();
+    }, 30000);
     return () => {
       clearInterval(healthInterval);
     };
   }, [checkHealth]);
 
   useEffect(() => {
-    loadHazards();
-    const hazardInterval = setInterval(() => loadHazards(), 15000);
-    return () => clearInterval(hazardInterval);
-  }, [loadHazards]);
+    setHazards([]);
+    const refresh = () => { if (!document.hidden) loadHazards(); };
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    const hazardInterval = setInterval(refresh, 15000);
+    return () => {
+      hazardRequest.current++;
+      clearInterval(hazardInterval);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [loadHazards, currentUser?.id]);
 
   const handleAuthSuccess = (user: UserProfile) => {
     setCurrentUser(user);
     setAuthError(null);
-    loadHazards();
+    setMyReportsOnly(false);
   };
 
   const handleLogout = () => {
     logoutUser();
+    hazardRequest.current++;
+    setHazards([]);
+    setMyReportsOnly(false);
+    setVehicleScore(null);
+    setHazardPrefill(null);
+    if (activeTab === 'authority') setActiveTab('home');
     setCurrentUser(null);
     setAuthError(null);
-    loadHazards();
   };
 
   const handleSelectHazard = useCallback((hazard: Hazard) => {
+    setKind(''); setSeverity('');
     setFocusHazard(hazard);
     setSelectedCoord({ lat: hazard.latitude, lon: hazard.longitude });
     setActiveTab('map');
@@ -184,29 +210,15 @@ export const App: React.FC = () => {
       imageFile: data.imageFile,
     });
     setActiveTab('hazards');
-    setTimeout(() => {
-      window.scrollTo({ top: 600, behavior: 'smooth' });
-    }, 100);
+    setShowReports(false);
   };
 
   const handleHazardUpdated = (updated: Hazard) => {
     setHazards((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
   };
 
-  const tabTitles: Record<string, string> = {
-    home: 'System Overview & Quick Launch',
-    authority: 'Authority Console & Governance',
-    hazards: 'Citizen Hazard Reporting & Log',
-    damage: 'AI Road Damage Detection',
-    vehicle: 'Vehicle Safety Assessment',
-    map: 'Spatial Map & Hazard Density',
-    risk: 'Corridor Accident-Risk Intelligence',
-    emergency: 'Emergency Support & Trauma Hospitals',
-    settings: 'System Configuration & Benchmarks',
-  };
-
   return (
-    <div className="min-h-screen flex bg-[#f8fafc] text-slate-900 antialiased font-sans">
+    <div className="min-h-screen flex bg-[var(--ui-canvas)] text-slate-900 antialiased font-sans">
       {/* Approved Vertical Left Sidebar */}
       <Sidebar
         activeTab={activeTab}
@@ -218,11 +230,17 @@ export const App: React.FC = () => {
       />
 
       {/* Main App Canvas */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-x-hidden">
+      <div className="flex-1 flex flex-col min-w-0">
         <Header
           onToggleMobileMenu={() => setMobileOpen(!mobileOpen)}
-          health={health}
-          activeTabTitle={tabTitles[activeTab] || 'Safety Portal'}
+          point={selectedCoord}
+          emergency={activeTab === 'emergency'}
+          onEmergency={() => setActiveTab('emergency')}
+          onPlace={p => {
+            setFocusHazard(null);
+            setSelectedCoord(p);
+            setAreaKey(k => k + 1);
+          }}
           currentUser={currentUser}
           onOpenAuthModal={() => setAuthModalOpen(true)}
           onLogout={handleLogout}
@@ -237,7 +255,10 @@ export const App: React.FC = () => {
           )}
 
           {/* View Dispatcher */}
-          {activeTab === 'authority' ? (
+          {activeTab === 'routes' ? (
+            <><h1 className="ui-page-title">Plan a route</h1>
+            <RoutePlanner key={areaKey} start={[selectedCoord.lat, selectedCoord.lon]} /></>
+          ) : activeTab === 'authority' ? (
             <AuthorityDashboardView
               currentUser={currentUser}
               hazards={hazards}
@@ -259,19 +280,26 @@ export const App: React.FC = () => {
             <DamageDetectionView onPrefillHazard={handlePrefillHazard} />
           ) : activeTab === 'hazards' ? (
             <div className="space-y-6">
-              <header className="space-y-2">
-                <h1 className="ui-page-title">Road Hazard Management</h1>
-                <p className="ui-body">Report, monitor, and manage road hazards.</p>
-              </header>
-
-              <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
+              <h1 className="ui-page-title">Hazard reports</h1>
+              <div className="flex gap-6 border-b border-stone-300">
+                {['New report', 'Reported hazards'].map((label,i) =>
+                  <button key={label} className="report-tab" aria-pressed={showReports === !!i}
+                    onClick={() => setShowReports(!!i)}>{label}</button>)}
+              </div>
+              <div className={showReports ? 'hidden' : 'grid gap-5 lg:grid-cols-2 items-start'}>
                 <HazardReportForm
                   selectedLat={selectedCoord.lat}
                   selectedLon={selectedCoord.lon}
                   onReportCreated={loadHazards}
-                  onRequestLocation={() => setActiveTab('map')}
+                  onRequestLocation={() => document.getElementById('report-map')?.scrollIntoView({block:'center'})}
                   prefill={hazardPrefill}
                 />
+                {!showReports && <div id="report-map" className="relative z-0 lg:sticky lg:top-24">
+                  <MapContainer key={areaKey} initialLat={selectedCoord.lat} initialLon={selectedCoord.lon}
+                    initialZoom={zoom} onLocationSelect={(lat,lon) => setSelectedCoord({lat,lon})}/>
+                </div>}
+              </div>
+              <div hidden={!showReports}>
                 <HazardReportList
                   hazards={hazards}
                   loading={loadingHazards}
@@ -289,69 +317,37 @@ export const App: React.FC = () => {
             </div>
           ) : activeTab === 'map' ? (
             <div className="space-y-4">
-              <header>
-                <h1 className="ui-page-title flex items-center gap-2">
-                  <MapPin className="h-7 w-7 shrink-0 text-blue-600" aria-hidden="true" />
-                  <span>Road Safety Map</span>
-                </h1>
-                <p className="ui-secondary mt-1">
-                  Explore reported hazards and nearby road-safety information.
-                </p>
-              </header>
-
-              <section className="ui-card space-y-4">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <h2 className="ui-card-title">Map controls</h2>
-                    <p className="ui-secondary mt-1">
-                      Selected point: <span className="font-mono text-slate-700">{selectedCoord.lat.toFixed(5)}, {selectedCoord.lon.toFixed(5)}</span>
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <StatusBadge status={`${hazards.length} markers loaded`} variant="info" />
-                    <button
-                      type="button"
-                      onClick={() => loadHazards()}
-                      disabled={loadingHazards}
-                      className="ui-button ui-button-outline"
-                    >
-                      <RefreshCw className={`h-4 w-4 ${loadingHazards ? 'animate-spin' : ''}`} aria-hidden="true" />
-                      <span>{loadingHazards ? 'Refreshing hazards' : 'Refresh hazards'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {loadingHazards && (
-                  <div className="ui-state ui-state-loading flex items-center gap-3" role="status">
-                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-blue-600/30 border-t-blue-600" />
-                    <span>Loading reported hazard markers…</span>
-                  </div>
-                )}
-                {hazardsError && (
-                  <div role="alert" className="ui-state ui-state-error">
-                    <p className="font-semibold">Hazard markers could not be refreshed.</p>
-                    <p className="mt-1">{hazardsError}</p>
-                  </div>
-                )}
-                {!loadingHazards && !hazardsError && hazards.length === 0 && (
-                  <div className="ui-state ui-state-empty">
-                    No hazard markers were returned. The map is still available for selecting a location.
-                  </div>
-                )}
-              </section>
-
-              <MapContainer
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h1 className="ui-page-title">Hazard map</h1>
+                <button className="ui-button ui-button-primary" onClick={() => setActiveTab('hazards')}><Plus size={18}/>Report hazard</button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select aria-label="Hazard type" value={kind} onChange={e=>setKind(e.target.value)}>
+                  <option value="">All types</option>
+                  {['pothole','crack','debris','waterlogging','obstacle','other'].map(t=><option key={t} value={t}>{t[0].toUpperCase()+t.slice(1)}</option>)}
+                </select>
+                <select aria-label="Severity" value={severity} onChange={e=>setSeverity(e.target.value)}>
+                  <option value="">Severity</option>
+                  {['low','medium','high','critical'].map(t=><option key={t} value={t}>{t[0].toUpperCase()+t.slice(1)}</option>)}
+                </select>
+                <button className="ui-button ui-button-outline" disabled={loadingHazards} onClick={()=>loadHazards()} aria-label="Refresh hazards"><RefreshCw size={18}/></button>
+                <span className="ui-secondary">{selectedCoord.lat.toFixed(5)}, {selectedCoord.lon.toFixed(5)}</span>
+              </div>
+              {hazardsError && <p role="alert" className="ui-state-error">{hazardsError}</p>}
+              <div className="relative z-0">
+              <MapContainer key={areaKey} initialZoom={zoom}
                 initialLat={selectedCoord.lat}
                 initialLon={selectedCoord.lon}
                 onLocationSelect={(lat, lon) => setSelectedCoord({ lat, lon })}
-                hazards={hazards}
+                hazards={hazards.filter(h => (!kind || h.hazard_type === kind) && (!severity || h.severity === severity))}
                 focusHazard={focusHazard}
                 onNavigateToRisk={handleNavigateToRisk}
                 onNavigateToEmergency={handleNavigateToEmergency}
               />
             </div>
+            </div>
           ) : activeTab === 'risk' ? (
-            <AccidentRiskView
+            <AccidentRiskView key={areaKey}
               initialLat={selectedCoord.lat}
               initialLon={selectedCoord.lon}
               initialVehicleScore={vehicleScore}
@@ -359,7 +355,7 @@ export const App: React.FC = () => {
               onNavigateToMap={handleNavigateToMap}
             />
           ) : activeTab === 'emergency' ? (
-            <EmergencySupportView
+            <EmergencySupportView key={areaKey}
               initialLat={selectedCoord.lat}
               initialLon={selectedCoord.lon}
               onNavigateToRisk={handleNavigateToRisk}
@@ -377,18 +373,11 @@ export const App: React.FC = () => {
             />
           ) : (
             /* Home / Dashboard Overview */
-            <HomeView
+            <HomeView key={areaKey}
               onNavigate={setActiveTab}
-              health={health}
-              loadingHealth={loadingHealth}
-              onRefreshHealth={checkHealth}
               hazards={hazards}
               hazardsError={hazardsError}
               selectedCoord={selectedCoord}
-              onLocationSelect={(lat, lon) => setSelectedCoord({ lat, lon })}
-              onNavigateToRisk={handleNavigateToRisk}
-              onNavigateToEmergency={handleNavigateToEmergency}
-              isAuthority={currentUser?.role === 'authority'}
             />
           )}
         </main>

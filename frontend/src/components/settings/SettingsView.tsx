@@ -172,10 +172,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   return (
     <div className="space-y-6">
       <header>
-        <h1 className="text-3xl font-bold tracking-tight text-slate-900">Settings</h1>
-        <p className="mt-2 text-base text-slate-600">
-          Manage your account and view application information.
-        </p>
+        <h1 className="ui-page-title">Settings</h1>
       </header>
 
       <section className="ui-card" aria-labelledby="account-settings-heading">
@@ -214,11 +211,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </section>
 
-      <section className="ui-card min-w-0" aria-labelledby="application-info-heading">
+      <details className="ui-card"><summary>App information</summary>
+
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 id="application-info-heading" className="ui-section-title">Application information</h2>
-            <p className="mt-1 text-sm text-slate-600">Live status from the existing backend health and model-status checks.</p>
+            <p className="mt-1 text-sm text-slate-600">Service status</p>
           </div>
           <button
             type="button"
@@ -276,12 +274,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <ModelStatusCard title="Accident risk prediction" state={riskModel} />
           </div>
         </div>
-      </section>
+      </details>
 
-      <section className="ui-card" aria-labelledby="safety-reference-heading">
+      <details className="ui-card"><summary>Safety references</summary>
+
         <div className="mb-4 flex items-center gap-2">
           <ShieldCheck aria-hidden="true" className="h-5 w-5 text-blue-700" />
-          <h2 id="safety-reference-heading" className="ui-section-title">Safety references</h2>
+          <h2 id="safety-reference-heading" className="sr-only">Safety references</h2>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
@@ -305,7 +304,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </p>
           </div>
         </div>
-      </section>
+      </details>
     </div>
   );
 };

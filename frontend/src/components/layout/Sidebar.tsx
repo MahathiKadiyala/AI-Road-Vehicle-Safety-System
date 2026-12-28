@@ -1,13 +1,12 @@
 import React from 'react';
 import {
-  Shield,
   Home,
   AlertTriangle,
   Camera,
   Car,
   Map,
+  Route,
   Activity,
-  Ambulance,
   Settings,
   ShieldCheck,
   X,
@@ -30,17 +29,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
   isAuthority = false,
 }) => {
+  React.useEffect(() => {
+    if (!mobileOpen) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseMobile?.();
+    };
+    document.addEventListener('keydown', close);
+    return () => document.removeEventListener('keydown', close);
+  }, [mobileOpen, onCloseMobile]);
+
   const navItems = [
-    { id: 'home', label: 'Home Dashboard', icon: Home },
-    ...(isAuthority
-      ? [{ id: 'authority', label: 'Authority Console', icon: ShieldCheck }]
-      : []),
-    { id: 'hazards', label: 'Hazard Reports', icon: AlertTriangle },
-    { id: 'damage', label: 'Damage Detection', icon: Camera },
-    { id: 'vehicle', label: 'Vehicle Safety', icon: Car },
-    { id: 'map', label: 'Map & Analytics', icon: Map },
-    { id: 'risk', label: 'Accident Risk', icon: Activity },
-    { id: 'emergency', label: 'Emergency Support', icon: Ambulance },
+    { id: 'home', label: 'Home', icon: Home },
+    { id: 'routes', label: 'Plan a route', icon: Route },
+    { id: 'hazards', label: 'Hazard reports', icon: AlertTriangle },
+    { id: 'map', label: 'Hazard map', icon: Map },
+    { id: 'damage', label: 'Road photo', icon: Camera },
+    { id: 'vehicle', label: 'Vehicle check', icon: Car },
+    { id: 'risk', label: 'Crash history', icon: Activity },
+    ...(isAuthority ? [{ id: 'authority', label: 'Authority', icon: ShieldCheck }] : []),
   ];
 
   return (
@@ -55,27 +61,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Vertical Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-[260px] bg-white border-r border-slate-200/90 flex flex-col justify-between transition-transform duration-200 ease-in-out lg:sticky lg:top-0 lg:h-screen lg:shrink-0 lg:translate-x-0 ${
-          mobileOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full lg:translate-x-0'
+        className={`road-nav fixed inset-y-0 left-0 z-50 w-[244px] text-white flex flex-col justify-between transition-transform duration-200 ease-in-out lg:sticky lg:top-0 lg:h-screen lg:shrink-0 lg:translate-x-0 ${
+          mobileOpen ? 'translate-x-0 shadow-2xl' : 'invisible lg:visible -translate-x-full lg:translate-x-0'
         }`}
       >
         <div className="flex flex-col h-full">
           {/* Brand Header */}
-          <div className="h-20 flex items-center justify-between px-5 border-b border-slate-100">
+          <div className="h-24 flex items-center justify-between px-5 border-b border-white/20">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-brand-600 flex items-center justify-center shadow-xs shrink-0">
-                <Shield className="w-5 h-5 text-white" />
-              </div>
-              <div className="flex flex-col">
-                <span className="font-bold text-slate-900 text-base tracking-tight leading-tight">
-                  AI Road Vehicle
-                </span>
-                <span className="text-xs font-semibold text-blue-600 tracking-normal">
-                  Safety System
-                </span>
-              </div>
+              <svg aria-hidden="true" width="62" height="58" viewBox="0 0 70 62">
+                <path fill="#ffbc70" d="M30 2Q86 16 45 29Q3 44 67 60H5Q-4 36 36 25Q76 15 30 2"/>
+                <path d="M37 5Q79 17 41 27Q0 42 30 59" stroke="#103740" strokeWidth="2" strokeDasharray="6 4" fill="none"/>
+              </svg>
+              <span className="font-bold tracking-tight text-2xl">Roadwise</span>
             </div>
-
             {/* Mobile Close Button */}
             {onCloseMobile && (
               <button
@@ -96,7 +95,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               const isActive = activeTab === item.id;
               return (
                 <button
-                  key={item.id}
+                  key={item.id} aria-current={isActive ? 'page' : undefined}
                   type="button"
                   onClick={() => {
                     onTabChange(item.id);
@@ -116,7 +115,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </nav>
 
           {/* Bottom Settings Button */}
-          <div className="p-3.5 border-t border-slate-100">
+          <div className="p-3.5 border-t border-white/20">
             <button
               type="button"
               onClick={() => {
@@ -130,7 +129,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   activeTab === 'settings' ? 'text-blue-600' : 'text-slate-400 group-hover:text-slate-600'
                 }`}
               />
-              <span>System Settings</span>
+              <span>Settings</span>
             </button>
           </div>
         </div>

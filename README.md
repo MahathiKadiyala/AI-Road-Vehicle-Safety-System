@@ -197,17 +197,21 @@ Interactive OpenAPI documentation is served at [http://127.0.0.1:8000/api/v1/doc
   ```powershell
   python backend/scripts/validate_dataset.py datasets\yolo_rdd --format yolo --output-json datasets\yolo_rdd\validation_report.json
   ```
-- **Reproducible Training Command**:
+- **Optional full training example for a dedicated training machine**:
   ```powershell
   yolo detect train data=datasets/yolo_rdd/data.yaml model=yolov8n.pt epochs=50 imgsz=640 seed=42
   ```
 - **Checkpoint Location**: `backend/app/ml/artifacts/road_damage_yolo.pt`
+- **Phase 12 local evaluation**: The installed experimental YOLOv8n uses the best validation checkpoint from 15 epochs on a free Colab Tesla T4 with 320 px inputs and batch size 64. See [the GPU notebook](notebooks/phase12_colab_gpu.ipynb). RAM caching can affect reproducibility. Avoid retraining on application startup.
+  - The [RDD2020 archive](https://data.mendeley.com/datasets/5ty2wb6gvg/1) contained 21,041 image/XML pairs. After excluding 47 adjacent training frames the splits were 14,865 train, 4,104 validation and 2,025 test images. The group audit found no exact duplicates across splits or training frames immediately adjacent to held-out frames.
+  - On the held-out test set precision increased from 34.01% to 41.06%, recall from 8.86% to 36.37%, mAP50 from 5.65% to 33.25% and the model achieved 13.98% mAP50–95. These are evaluation metrics across classes, not guaranteed operating performance at the UI threshold. Most damage is missed. Review images manually.
+  - The local report `backend/app/ml/artifacts/road_damage_yolo.evaluation.json` records aggregate scores, split sizes and the checkpoint checksum. The original training checkpoints remain separate. CPU inference uses one Torch thread and serializes predictions.
 - **Current Operational Status**:
   - Converter and validator behavior is covered by regression tests. Group splitting purges immediately adjacent training frames around held-out sequence chunks, and validation fails if any such leakage remains.
   - The full RDD2020 corpus is not stored in this repository; a real-data conversion and sequence audit must pass before training. Do not treat synthetic unit-test fixtures as a dataset audit.
   - Trained neural network weights are excluded from Git to prevent repository bloat. When the weights file is absent, the backend reports honest `503 SERVICE_UNAVAILABLE (MODEL_UNAVAILABLE)` status and never outputs fake or random detections.
 
-### B. Corridor Accident-Risk Prediction (XGBoost + TreeSHAP)
+### B. Optional corridor model training
 
 - **Target Definition**: Segment accident frequency / severity index classification.
 - **Dataset Schema**: Standardized tabular schema (`segment_id`, `latitude`, `longitude`, `speed_limit_kmh`, `surface_condition`, `lighting_condition`, `weather_condition`, `spatial_hazard_density`, `target_accident`).
@@ -222,9 +226,35 @@ Interactive OpenAPI documentation is served at [http://127.0.0.1:8000/api/v1/doc
   - Model: `backend/app/ml/artifacts/accident_risk_xgb.json`
   - Preprocessor: `backend/app/ml/artifacts/preprocessor.joblib`
 - **Current Operational Status**:
-  - The API and spatial hazard-density workflow are implemented and covered by tests, but no calibrated risk model or verified crash dataset is present in this checkout. Predictions remain honestly unavailable until trained and evaluated on traceable crash records; spatial hazard density remains available.
+  - The optional Karnataka model below takes priority when installed. Without a trained artifact the API reports model unavailability.
+
+### Phase 13 — Karnataka crash history
+
+The preferred local `karnataka_extended.json` artifact estimates whether an approximately 1 km cell with prior reports records at least two crashes in the next calendar year. The display uses 2022–23 history for a retrospective 2024 estimate. It cannot estimate individual trip risk, current conditions or live traffic. When a 1 km cell lacks history, a separate 2 km model uses wider regional history if available. Otherwise the score is unavailable. This expands the footprint without adding observed crashes. Nearby active road reports are shown separately.
+
+The source is [shubham2703, Karnataka Accident Dataset v2](https://www.kaggle.com/datasets/shubham2703/karnataka-accident-dataset), [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). The local noncommercial derivative filters coordinates, removes duplicate rows and aggregates records into 0.01° cells. Missing coordinates and incomplete reporting affect coverage. No raw records are distributed. Keep the data and generated artifact outside Git.
+
+The logistic regression uses the two preceding years of local and neighboring report counts. Geographic blocks and target years are separated for training (2021), validation (2022) and testing (2023). On 2,668 test cells, ROC-AUC was 0.8411 and Brier score was 0.0969. Selecting a 0.21 threshold on validation increased test recall from 32.66% to 60.14% and reduced precision from 75.13% to 53.61%. The wider model reached 57.65% recall and 61.90% precision across 1,791 regional test cells, including areas with fine coverage. The model does not provide clearance for travel.
+
+To reproduce only when the artifact is missing, run `python -m app.ml.risk.recurrence PATH_TO_KARNATAKA_ZIP app/ml/artifacts/karnataka_extended.json` from the backend environment. The program refuses to replace an existing artifact.
+
+### Phase 14 — Driving routes
+
+Open **Plan a route**, select a start and destination on the map, then choose **Compare routes**. The app requests up to three options and displays available alternatives, duration, distance and active PostGIS reports within 30 m by default. The fewest-reports label requires complete query results and different counts. Reporting coverage varies.
+
+Set `ROUTING_PROVIDER=osrm` and `OSRM_BASE_URL` in the local backend environment. The development example uses the [FOSSGIS demo service](https://routing.openstreetmap.de/about.html), which logs submitted coordinates. Use one worker for the public demo and respect its usage policy. For private or production traffic configure your own OSRM driving server. No routing server starts automatically.
 
 ---
+
+### Phase 15 — Roadwise web interface
+
+The map opens in Vijayawada. Use **Map area** to select the Andhra Pradesh overview or another city. For a route, pick the destination on the map, review both endpoints and select **Compare routes**. Location access is optional.
+
+**Crash history** shows [citywide estimates and their limitations](docs/andhra-pradesh-crashes.md) for Vijayawada and Visakhapatnam. The estimates use annual totals from MoRTH. Moving the pin changes the local hazard lookup only in Andhra Pradesh. The Karnataka recurrence model has no validated AP coverage. City totals do not affect route ranking.
+
+**Hazard reports** offers a personal report filter after sign-in. The public map and authority queue use the full report scope. Background refreshes pause in hidden tabs. On small screens, open the menu for navigation and scroll the user table horizontally to reach account controls.
+
+Run `node frontend/tests/cityForecast.test.mjs` with Node 24 from the repository root to verify the forecasts. Run `npm run build` in `frontend` to check types and generate the production bundle.
 
 ## 6. Windows Local Setup Instructions (PowerShell)
 

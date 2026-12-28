@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Lock, Mail, Shield, User as UserIcon, X } from 'lucide-react';
+import { AlertCircle, Lock, Mail, User as UserIcon, X } from 'lucide-react';
 import { UserProfile, UserRole } from '../../types';
 import { getApiErrorMessage, loginUser, registerUser } from '../../services/api';
 
@@ -139,14 +139,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
       >
         <header className="mb-5 flex items-start justify-between gap-4">
           <div>
-            <div className="mb-2 flex items-center gap-2 text-blue-700">
-              <Shield aria-hidden="true" className="h-5 w-5" />
-              <span className="text-sm font-semibold">Road Safety System</span>
-            </div>
             <h2 id="auth-dialog-title" className="text-2xl font-bold text-slate-900">
               {mode === 'login' ? 'Sign in' : 'Create an account'}
             </h2>
-            <p id="auth-dialog-description" className="mt-1 text-sm text-slate-600">
+            <p id="auth-dialog-description" className="sr-only">
               {mode === 'login'
                 ? 'Sign in to access your account and reports.'
                 : 'Register as a citizen driver or vehicle buyer.'}
@@ -162,31 +158,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
             <X aria-hidden="true" className="h-5 w-5" />
           </button>
         </header>
-
-        <div className="mb-5 grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-50 p-1">
-          <button
-            type="button"
-            onClick={() => switchMode('login')}
-            aria-pressed={mode === 'login'}
-            disabled={loading}
-            className={`min-h-11 rounded-lg px-3 text-sm font-semibold transition-colors ${
-              mode === 'login' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Sign in
-          </button>
-          <button
-            type="button"
-            onClick={() => switchMode('register')}
-            aria-pressed={mode === 'register'}
-            disabled={loading}
-            className={`min-h-11 rounded-lg px-3 text-sm font-semibold transition-colors ${
-              mode === 'register' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Register
-          </button>
-        </div>
 
         <form onSubmit={handleSubmit} noValidate className="space-y-4">
           {errorMsg ? (
@@ -301,6 +272,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
             ) : mode === 'login' ? 'Sign in' : 'Create account'}
           </button>
         </form>
+        <button className="mt-3 w-full font-semibold text-teal-700 underline" disabled={loading}
+          onClick={() => switchMode(mode === 'login' ? 'register' : 'login')}>
+          {mode === 'login' ? 'Create an account' : 'Sign in'}
+        </button>
       </div>
     </div>
   );

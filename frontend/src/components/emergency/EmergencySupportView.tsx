@@ -1,3 +1,5 @@
+import { MapContainer } from '../map/MapContainer';
+import { defaultPlace } from '../../locations';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
@@ -24,8 +26,8 @@ export interface EmergencySupportViewProps {
 }
 
 export const EmergencySupportView: React.FC<EmergencySupportViewProps> = ({
-  initialLat = 12.9716,
-  initialLon = 77.5946,
+  initialLat = defaultPlace.lat,
+  initialLon = defaultPlace.lon,
   onNavigateToRisk,
   onNavigateToMap,
 }) => {
@@ -106,11 +108,13 @@ export const EmergencySupportView: React.FC<EmergencySupportViewProps> = ({
   };
 
   const handleLatitudeChange = (value: string) => {
+    setResponse(null);
     setLatitude(value === '' ? 0 : Number(value));
     setError(null);
   };
 
   const handleLongitudeChange = (value: string) => {
+    setResponse(null);
     setLongitude(value === '' ? 0 : Number(value));
     setError(null);
   };
@@ -118,53 +122,28 @@ export const EmergencySupportView: React.FC<EmergencySupportViewProps> = ({
   return (
     <div className="space-y-6">
       <header>
-        <h1 className="ui-page-title">Emergency Support</h1>
-        <p className="ui-secondary mt-1">
-          Find nearby hospitals and access emergency contact information.
-        </p>
+        <h1 className="ui-page-title">Emergency support</h1>
       </header>
 
       <section aria-label="Emergency contact numbers" className="grid gap-4 sm:grid-cols-2">
         <a
           href="tel:112"
           aria-label="Call 112, emergency response"
-          className="ui-card group flex items-center justify-between gap-4 border-l-4 border-l-rose-500 p-5 transition-colors hover:border-rose-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-        >
-          <div className="flex items-center gap-4">
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-700">
-              <Phone className="h-6 w-6" aria-hidden="true" />
-            </span>
-            <span>
-              <span className="ui-secondary block">Emergency response</span>
-              <span className="mt-1 block font-mono text-3xl font-bold tracking-wide text-slate-950">112</span>
-            </span>
-          </div>
-          <Phone className="h-5 w-5 shrink-0 text-rose-600" aria-hidden="true" />
+          className="call-card">
+          <Phone size={38}/><span><strong>Call 112</strong>Emergency response</span>
         </a>
-        <a
-          href="tel:108"
-          aria-label="Call 108, ambulance"
-          className="ui-card group flex items-center justify-between gap-4 border-l-4 border-l-amber-500 p-5 transition-colors hover:border-amber-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-        >
-          <div className="flex items-center gap-4">
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
-              <Ambulance className="h-6 w-6" aria-hidden="true" />
-            </span>
-            <span>
-              <span className="ui-secondary block">Ambulance</span>
-              <span className="mt-1 block font-mono text-3xl font-bold tracking-wide text-slate-950">108</span>
-            </span>
-          </div>
-          <Phone className="h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
+        <a href="tel:108" aria-label="Call 108, ambulance" className="call-card">
+          <Ambulance size={42}/><span><strong>Call 108</strong>Ambulance</span>
         </a>
       </section>
 
+      <div className="grid gap-5 xl:grid-cols-2">
       <section className="ui-page-section space-y-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h2 className="ui-section-title">Find nearby hospitals</h2>
             <p className="ui-secondary mt-1">
-              Allow location access when prompted. If you prefer not to share your location, enter coordinates below.
+              Choose a point on the map or use your location.
             </p>
           </div>
           <button
@@ -178,11 +157,11 @@ export const EmergencySupportView: React.FC<EmergencySupportViewProps> = ({
             ) : (
               <Locate className="h-4 w-4" aria-hidden="true" />
             )}
-            <span>{geoLocating ? 'Getting location…' : 'Use my current location'}</span>
+            <span>{geoLocating ? 'Getting location…' : 'Use my location'}</span>
           </button>
         </div>
 
-        <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_minmax(15rem,0.8fr)]">
+        <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-1">
           <div className="space-y-4">
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
               <p className="ui-label">Search center</p>
@@ -315,6 +294,14 @@ export const EmergencySupportView: React.FC<EmergencySupportViewProps> = ({
         )}
       </section>
 
+      <div className="relative z-0">
+        <MapContainer initialLat={Math.abs(latitude) <= 90 ? latitude : initialLat} initialLon={Math.abs(longitude) <= 180 ? longitude : initialLon} disabled={loading || geoLocating} hospitals={response?.hospitals}
+          onLocationSelect={(lat,lon) => {
+            if (loading || geoLocating) return;
+            setLatitude(lat); setLongitude(lon); setResponse(null);
+          }}/>
+      </div>
+      </div>
       <section aria-labelledby="hospital-results-heading" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 id="hospital-results-heading" className="ui-section-title">Nearby hospitals</h2>

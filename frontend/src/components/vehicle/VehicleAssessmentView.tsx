@@ -56,6 +56,7 @@ export const VehicleAssessmentView: React.FC<VehicleAssessmentViewProps> = ({ on
 
   // Assessment result & API state
   const [loading, setLoading] = useState<boolean>(false);
+  const [inspection, setInspection] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<VehicleAssessmentResult | null>(null);
 
@@ -151,6 +152,11 @@ export const VehicleAssessmentView: React.FC<VehicleAssessmentViewProps> = ({ on
       setErrorMsg('Enter a valid non-negative accident count.');
       return;
     }
+    if (!inspection) {
+      setInspection(true);
+      window.scrollTo(0,0);
+      return;
+    }
     if (!disclaimerAck) {
       setErrorMsg('Mandatory Disclaimer: Please acknowledge that this assessment is a preliminary estimate and not an official inspection.');
       return;
@@ -221,30 +227,17 @@ export const VehicleAssessmentView: React.FC<VehicleAssessmentViewProps> = ({ on
 
   return (
     <div className="space-y-6">
-      {/* Page Header */}
-      <div className="flex items-center gap-3.5">
-        <div className="w-11 h-11 rounded-2xl bg-blue-50 border border-blue-200 text-blue-600 flex items-center justify-center shrink-0">
-          <Car className="w-6 h-6" />
-        </div>
-        <div>
-          <h1 className="ui-page-title">
-            Vehicle Safety Assessment
-          </h1>
-          <p className="ui-secondary mt-1">
-            Evaluate important vehicle safety conditions and identify potential maintenance concerns.
-          </p>
-        </div>
-      </div>
-
-      {/* Main 2-Column Grid */}
-      <div className="grid grid-cols-1 2xl:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Vehicle Information Card */}
-        <div className="2xl:col-span-5 ui-card space-y-5">
-          <h2 className="ui-section-title">
-            1. Vehicle details
-          </h2>
-
+      <h1 className="ui-page-title flex items-center gap-3"><Car/>Vehicle check</h1>
+      <ol className="steps">
+        {['Vehicle details','Safety inspection','Results'].map((step,i) =>
+          <li key={step} aria-current={(result ? 2 : inspection ? 1 : 0) === i ? 'step' : undefined}>
+            <span>{i+1}</span>{step}
+          </li>)}
+      </ol>
+      <div className="space-y-5">
+        <div className="ui-card space-y-5">
           <form onSubmit={handleAssess} className="space-y-4">
+            <fieldset disabled={inspection} hidden={inspection} className="space-y-4 min-w-0">
             {/* Make & Model Inputs */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -371,9 +364,13 @@ export const VehicleAssessmentView: React.FC<VehicleAssessmentViewProps> = ({ on
               />
             </div>
 
-            <section className="space-y-3 border-t border-slate-200 pt-5">
+            <button className="ui-button ui-button-primary" type="submit">Continue</button>
+            </fieldset>
+            {inspection && <section className="space-y-3">
+              <button type="button" disabled={loading} className="ui-button ui-button-outline"
+                onClick={()=>{setInspection(false);setErrorMsg(null);setResult(null);}}>Back to vehicle details</button>
               <div>
-                <h3 className="ui-card-title">2. Safety inspection inputs</h3>
+                <h3 className="ui-card-title">Safety inspection</h3>
                 <p className="ui-secondary mt-1">Enter measured values when available. Document statuses are self-reported and are not independently verified.</p>
               </div>
 
@@ -548,7 +545,8 @@ export const VehicleAssessmentView: React.FC<VehicleAssessmentViewProps> = ({ on
                 </>
               )}
             </button>
-            </section>
+            </section>}
+            {!inspection && errorMsg && <p role="alert" className="ui-state ui-state-error">{errorMsg}</p>}
           </form>
 
           {/* Standards & Guidelines Accordion Toggle */}
@@ -593,7 +591,7 @@ export const VehicleAssessmentView: React.FC<VehicleAssessmentViewProps> = ({ on
         </div>
 
         {/* Right Column: Assessment Result Card */}
-        <div id="assessment-result-panel" className="2xl:col-span-7 ui-card space-y-5">
+        <div hidden={!result} id="assessment-result-panel" className="2xl:col-span-7 ui-card space-y-5">
           {result ? (
             <>
           {/* Header Row */}

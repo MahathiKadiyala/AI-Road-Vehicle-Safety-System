@@ -239,7 +239,7 @@ export interface FeatureContributionItem {
 
 export interface RiskPredictionResult {
   prediction_id: string;
-  status: 'success' | 'model_unavailable';
+  status: 'success' | 'model_unavailable' | 'outside_coverage';
   risk_tier: 'Low' | 'Medium' | 'High' | 'Critical' | 'Unavailable';
   risk_score: number | null;
   risk_score_interpretation: string;
