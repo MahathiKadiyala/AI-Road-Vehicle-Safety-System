@@ -250,11 +250,13 @@ Set `ROUTING_PROVIDER=osrm` and `OSRM_BASE_URL` in the local backend environment
 
 The map opens in Vijayawada. Use **Map area** to select the Andhra Pradesh overview or another city. For a route, pick the destination on the map, review both endpoints and select **Compare routes**. Location access is optional.
 
-**Crash history** shows [citywide estimates and their limitations](docs/andhra-pradesh-crashes.md) for Vijayawada and Visakhapatnam. The estimates use annual totals from MoRTH. Moving the pin changes the local hazard lookup only in Andhra Pradesh. The Karnataka recurrence model has no validated AP coverage. City totals do not affect route ranking.
+**Crash history** shows [estimates and their limitations](docs/andhra-pradesh-crashes.md) for Vijayawada and Visakhapatnam, Tirupati and Nellore districts, and Andhra Pradesh. The Karnataka recurrence model has no validated AP coverage. Route comparison flags overlaps with seven historical Visakhapatnam study areas. Neither annual totals nor historical rectangles affect route ranking.
 
 **Hazard reports** offers a personal report filter after sign-in. The public map and authority queue use the full report scope. Background refreshes pause in hidden tabs. On small screens, open the menu for navigation and scroll the user table horizontally to reach account controls.
 
 Run `node frontend/tests/cityForecast.test.mjs` with Node 24 from the repository root to verify the forecasts. Run `npm run build` in `frontend` to check types and generate the production bundle.
+
+To exercise the real auth endpoints locally, run `python -m scripts.check_auth_workflows` from `backend` with the virtual environment active. The script uses a temporary PostgreSQL users table in a rolled-back transaction. No permanent test logins are created.
 
 ## 6. Windows Local Setup Instructions (PowerShell)
 

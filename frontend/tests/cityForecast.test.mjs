@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { annualCrashes, projectNextYear } from '../src/components/risk/cityForecast.ts';
+import { annualCrashes, regionalCrashes, projectNextYear } from '../src/components/risk/cityForecast.ts';
+
+assert.deepEqual(regionalCrashes.map(r => [r.area, projectNextYear(r[2024], r[2025])]),
+  [['Andhra Pradesh (state)', 19191], ['Tirupati district', 1147], ['Nellore district', 1013]]);
 
 assert.deepEqual(annualCrashes.map(r => [
   r.city, projectNextYear(r[2024], r[2025]),

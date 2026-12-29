@@ -5,6 +5,16 @@ export const annualCrashes = [
   { city: 'Visakhapatnam', 2023: 1293, 2024: 1283, 2025: 1267 },
 ];
 
+// Keep jurisdictions separate. State totals overlap the city and district series.
+export const regionalCrashes = [
+  { area: 'Andhra Pradesh (state)', 2024: 19557, 2025: 19374, source: 'MoRTH, table 5.1',
+    url: 'https://morth.gov.in/backend/documents/uploaded/Road%20Accidents%20in%20India%202025.pdf' },
+  { area: 'Tirupati district', 2024: 1143, 2025: 1145, source: 'Deccan Chronicle',
+    url: 'https://www.deccanchronicle.com/southern-states/andhra-pradesh/major-crimes-dip-recoveries-improve-in-tirupati-district-in-2025-1926842' },
+  { area: 'Nellore district', 2024: 843, 2025: 928, source: 'Times of India',
+    url: 'https://timesofindia.indiatimes.com/city/vijayawada/crime-rate-in-nellore-dist-goes-up-marginally/articleshow/126276233.cms' },
+];
+
 export function projectNextYear(previous: number, latest: number) {
   return Math.max(0, latest + (latest - previous));
 }
