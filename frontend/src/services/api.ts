@@ -36,6 +36,13 @@ export interface RouteComparison {
     distance_meters: number;
     estimated_duration_seconds: number;
     geometry: { coordinates: [number, number][] };
+    historical_crash_areas?: Array<{
+      area_id: string;
+      locality: string;
+      bounds: [number, number, number, number];
+      study_years: string;
+      source: string;
+    }>;
     hazard_evidence: {
       state: 'available' | 'unavailable';
       returned_count: number | null;

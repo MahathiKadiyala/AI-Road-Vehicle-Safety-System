@@ -136,10 +136,21 @@ class RouteHazardEvidence(BaseModel):
         return self
 
 
+class HistoricalCrashArea(BaseModel):
+    """Published cluster bounds, expressed as west, south, east, north."""
+
+    area_id: str
+    locality: str
+    bounds: tuple[float, float, float, float]
+    study_years: str
+    source: str
+
+
 class AnalyzedRoute(RouteCandidate):
     """A provider route plus its hazard-evidence query result."""
 
     hazard_evidence: RouteHazardEvidence
+    historical_crash_areas: List[HistoricalCrashArea] = Field(default_factory=list)
 
 
 class RouteAnalysisResponse(BaseModel):

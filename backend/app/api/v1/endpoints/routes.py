@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.ap_crash_areas import historical_areas
 from app.core.database import get_db
 from app.core.routing import (
     RoutingProvider,
@@ -134,6 +135,7 @@ async def analyze_routes(
             AnalyzedRoute(
                 **route.model_dump(),
                 hazard_evidence=evidence,
+                historical_crash_areas=[] if provider.is_mock or route.is_mock else historical_areas(route.geometry),
             )
         )
 

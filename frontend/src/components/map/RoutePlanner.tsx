@@ -2,7 +2,7 @@ import { MapResizeHandler } from './MapContainer';
 import { placeAt } from '../../locations';
 import type { Hazard } from '../../types';
 import { useEffect, useState } from 'react';
-import { ZoomControl, CircleMarker, MapContainer, Polyline, Popup, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
+import { ZoomControl, CircleMarker, MapContainer, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { ArrowDownUp, LocateFixed, Route } from 'lucide-react';
 import { compareRoutes, getApiErrorMessage, type RouteComparison, type RoutePoint } from '../../services/api';
 
@@ -32,6 +32,7 @@ export function RoutePlanner({ start, home = false, hazards = [] }: {start: Rout
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const selected = result?.routes[index];
+  const areas = selected?.historical_crash_areas ?? [];
   const clear = () => { setResult(null); setError(''); setIndex(0); };
   function choose(point: RoutePoint) {
     if (busy) return;
@@ -96,9 +97,18 @@ export function RoutePlanner({ start, home = false, hazards = [] }: {start: Rout
           <span className="ml-2 text-slate-600">{(r.distance_meters/1000).toFixed(1)} km</span>
           <span className="block text-sm">{e.state==='available' ? `${e.returned_count}${e.has_more?'+':''} report${e.returned_count === 1 && !e.has_more ? '' : 's'}` : 'Report data unavailable'}
             {counts[i]===least && <strong className="text-blue-700"> · Fewest reports</strong>}</span>
+          {!!r.historical_crash_areas?.length && <span className="block text-sm font-medium text-amber-900">
+            Overlaps historical crash areas · {r.historical_crash_areas.length}
+          </span>}
         </button>;
       })}
       <p className="text-xs text-slate-600">Active reports within {result.corridor_width_meters} m. Coverage may be incomplete.</p>
+      {result.routes.some(r => r.historical_crash_areas?.length) &&
+        <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+          {areas.length > 0 && <strong>{[...new Set(areas.map(a => a.locality))].join(', ')}. </strong>}
+          <a className="underline" href="https://doi.org/10.1007/s12145-024-01271-0" target="_blank" rel="noreferrer">NH16 study, 2014–2016</a>.
+          {' '}Shading marks approximate historical areas. It cannot establish current road risk or safety elsewhere.
+        </p>}
       {selected?.hazard_evidence.hazards?.map(h=><p key={h.id} className="text-sm break-words">{h.title} · {h.severity}</p>)}
     </section>}
     </div>
@@ -112,6 +122,9 @@ export function RoutePlanner({ start, home = false, hazards = [] }: {start: Rout
           radius={8} pathOptions={{color:'white', fillColor:h.severity === 'critical' ? '#b91c1c' : '#ed8b35', fillOpacity:1}}
           bubblingMouseEvents={false}><Popup>{h.title} · {h.severity}</Popup></CircleMarker>)}
         <MapActions choose={choose} result={result} center={from}/>
+        {areas.map(({area_id, bounds: [west,south,east,north]}) =>
+          <Rectangle key={area_id} bounds={[[south,west],[north,east]]} interactive={false}
+            pathOptions={{color:'#b45309', fillOpacity:0.16, weight:2, dashArray:'5 4'}} />)}
         {result?.routes.map((r,i) => <Polyline key={r.route_id}
           positions={r.geometry.coordinates.map(([x,y]): RoutePoint => [y,x])}
           pathOptions={{color:i===index?'#087873':'#64748b',weight:i===index?6:4,opacity:i===index?0.95:0.55}}

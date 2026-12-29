@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api.v1.endpoints.routes import get_selected_routing_provider
 from app.core import routing
+from app.core.ap_crash_areas import historical_areas
 from app.core.database import get_db
 from app.core.routing import (
     MockRoutingProvider,
@@ -23,6 +24,7 @@ from app.core.spatial import (
 from app.main import app
 from app.schemas.routes import (
     GeoJSONLineString,
+    RouteCandidate,
     RouteCoordinate,
     RouteHazardMatch,
     RouteHazardQueryResult,
@@ -339,6 +341,7 @@ async def test_route_analysis_success_includes_mock_warning_and_database_evidenc
     assert response.status_code == 200
     data = response.json()
     assert data["is_mock"] is True
+    assert all(r["historical_crash_areas"] == [] for r in data["routes"])
     assert any("Development fixture only" in warning for warning in data["warnings"])
     assert len(data["routes"]) == 2
     assert data["routes"][0]["hazard_evidence"]["state"] == "available"
@@ -397,6 +400,48 @@ async def test_route_analysis_successful_empty_evidence_is_not_unavailable(
     assert evidence["hazards"] == []
     assert evidence["returned_count"] == 0
     assert "not mean the route is hazard-free" in evidence["message"]
+
+
+@pytest.mark.parametrize(("points", "expected"), [
+    ([(83.17, 17.685), (83.22, 17.685), (83.17, 17.685)], ["G1", "G2"]),
+    ([(83.20, 17.69), (83.21, 17.69)], []),
+    ([(83.357, 17.809), (83.357, 17.821)], ["P1"]),
+    ([(80.64, 16.50), (80.67, 16.52)], []),
+    ([(17.685, 83.17), (17.685, 83.22)], []),
+    ([(179.9, 17.685), (-179.9, 17.685)], []),
+])
+def test_historical_area_intersection(points, expected):
+    matches = historical_areas(GeoJSONLineString(coordinates=points))
+    assert [area.area_id for area in matches] == expected
+
+
+@pytest.mark.asyncio
+async def test_vizag_route_areas_are_separate_from_local_reports(restore_app_overrides, monkeypatch):
+    class RecordedGeometry:
+        provider_id = "osrm"
+        is_mock = False
+        warning = None
+
+        async def get_routes(self, origin, destination, alternative_count):
+            return [RouteCandidate(
+                route_id="segment", provider_id="osrm", provider_rank=1, is_mock=False,
+                geometry=GeoJSONLineString(coordinates=[(83.17, 17.685), (83.195, 17.685)]),
+                distance_meters=2700, estimated_duration_seconds=300,
+            )]
+
+    _configure_endpoint(RecordedGeometry())
+    monkeypatch.setattr(spatial_service, "query_hazards_along_route",
+                        AsyncMock(side_effect=SpatialServiceUnavailableError("offline")))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/v1/routes/analyze", json={
+            **REQUEST_BODY, "origin": {"latitude": 17.685, "longitude": 83.17},
+            "destination": {"latitude": 17.685, "longitude": 83.195},
+        })
+    assert response.status_code == 200
+    route = response.json()["routes"][0]
+    assert route["hazard_evidence"]["state"] == "unavailable"
+    assert [area["area_id"] for area in route["historical_crash_areas"]] == ["G1"]
+    assert "risk_prediction" not in route
 
 
 @pytest.mark.asyncio
