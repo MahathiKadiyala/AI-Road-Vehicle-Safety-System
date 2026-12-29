@@ -9,6 +9,7 @@ from typing import List, Optional, Protocol, Sequence
 from pydantic import ValidationError
 
 from app.core.config import settings
+from app.core.route_assessment import road_features
 from app.core.spatial import haversine_distance_meters
 from app.schemas.routes import RouteCandidate, RouteCoordinate, GeoJSONLineString
 
@@ -130,12 +131,12 @@ class OSRMProvider:
         points = ";".join(f"{p.longitude:.6f},{p.latitude:.6f}" for p in (origin, destination))
         base = settings.OSRM_BASE_URL.rstrip("/")
         url = f"{base}/route/v1/driving/{points}"
-        params = {"geometries": "geojson", "overview": "full", "steps": "false",
+        params = {"geometries": "geojson", "overview": "full", "steps": "true",
                   "alternatives": "true" if alternative_count > 1 else "false",
                   "generate_hints": "false"}
         try:
             async with httpx.AsyncClient(timeout=settings.ROUTING_HTTP_TIMEOUT_SECONDS,
-                                         headers={"User-Agent": "RoadSafety-Karnataka/1.0"}) as client:
+                                         headers={"User-Agent": "RoadSafety/1.0"}) as client:
                 if base.startswith("https://routing.openstreetmap.de/"):
                     async with self._lock:
                         await asyncio.sleep(max(0, 1.05 - (time.monotonic() - self._last_request)))
@@ -153,6 +154,7 @@ class OSRMProvider:
                 route_id=f"osrm-{rank}", provider_id=self.provider_id, provider_rank=rank,
                 is_mock=False, distance_meters=item["distance"],
                 estimated_duration_seconds=item["duration"], geometry=item["geometry"],
+                road_features=road_features(item),
             ) for rank, item in enumerate(data["routes"][:alternative_count], 1)]
         except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValueError) as exc:
             raise RoutingProviderUnavailableError("Driving routes are currently unavailable.") from exc

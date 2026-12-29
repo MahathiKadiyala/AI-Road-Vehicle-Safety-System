@@ -48,6 +48,7 @@ class RouteAnalysisRequest(BaseModel):
     origin: RouteCoordinate
     destination: RouteCoordinate
     alternative_count: int = Field(default=2, ge=1, le=3)
+    include_weather: bool = False
     corridor_width_meters: Optional[FiniteFloat] = Field(
         default=None,
         ge=1.0,
@@ -62,6 +63,21 @@ class RouteAnalysisRequest(BaseModel):
         return self
 
 
+class RoadFeatures(BaseModel):
+    junctions: int = Field(ge=0)
+    sharp_bends: int = Field(ge=0)
+    road_classes: list[str]
+
+
+class RouteAssessment(BaseModel):
+    report_points: int = Field(ge=0)
+    road_points: int = Field(ge=0)
+    rain_mm: Optional[FiniteFloat] = Field(default=None, ge=0)
+    rain_points: int = Field(ge=0)
+    points: int = Field(ge=0)
+    rank: int = Field(ge=1)
+
+
 class RouteCandidate(BaseModel):
     """A route normalized from a routing provider."""
 
@@ -72,6 +88,7 @@ class RouteCandidate(BaseModel):
     distance_meters: FiniteFloat = Field(..., gt=0.0)
     estimated_duration_seconds: FiniteFloat = Field(..., gt=0.0)
     provider_rank: int = Field(..., ge=1)
+    road_features: Optional[RoadFeatures] = None
     provider_id: str = Field(..., min_length=1, max_length=80)
     is_mock: bool
 
@@ -150,6 +167,7 @@ class AnalyzedRoute(RouteCandidate):
     """A provider route plus its hazard-evidence query result."""
 
     hazard_evidence: RouteHazardEvidence
+    assessment: Optional[RouteAssessment] = None
     historical_crash_areas: List[HistoricalCrashArea] = Field(default_factory=list)
 
 
@@ -157,6 +175,7 @@ class RouteAnalysisResponse(BaseModel):
     """Route candidates and their database-backed hazard evidence."""
 
     provider_id: str
+    comparison_note: Optional[str] = None
     is_mock: bool
     corridor_width_meters: FiniteFloat = Field(..., ge=1.0, le=1000.0)
     warnings: List[str] = Field(default_factory=list)

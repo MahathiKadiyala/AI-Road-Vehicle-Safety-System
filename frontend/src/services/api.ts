@@ -30,12 +30,18 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 8000;
 export type RoutePoint = [number, number]; // latitude, longitude
 export interface RouteComparison {
   is_mock: boolean;
+  comparison_note?: string | null;
   corridor_width_meters: number;
   routes: Array<{
     route_id: string;
     is_mock: boolean;
     distance_meters: number;
     estimated_duration_seconds: number;
+    road_features?: { sharp_bends: number; junctions: number; road_classes: string[] } | null;
+    assessment?: {
+      points: number; rank: number; report_points: number; road_points: number;
+      rain_mm: number | null; rain_points: number;
+    } | null;
     geometry: { coordinates: [number, number][] };
     historical_crash_areas?: Array<{
       area_id: string;
@@ -54,12 +60,13 @@ export interface RouteComparison {
   }>;
 }
 
-export async function compareRoutes(from: RoutePoint, to: RoutePoint): Promise<RouteComparison> {
+export async function compareRoutes(from: RoutePoint, to: RoutePoint, weather = false): Promise<RouteComparison> {
   const point = ([latitude, longitude]: RoutePoint) => ({ latitude, longitude });
   const response = await resilientFetch(`${API_BASE_URL}/api/v1/routes/analyze`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ origin: point(from), destination: point(to), alternative_count: 3 }),
+    body: JSON.stringify({ origin: point(from), destination: point(to), alternative_count: 3,
+      ...(weather ? { include_weather: true } : {}) }),
     timeoutMs: 20000,
   });
   if (!response.ok) throw await makeApiRequestError(response, 'Could not load routes.');

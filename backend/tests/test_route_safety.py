@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api.v1.endpoints.routes import get_selected_routing_provider
 from app.core import routing
+from app.core import route_assessment as assessment
 from app.core.ap_crash_areas import historical_areas
 from app.core.database import get_db
 from app.core.routing import (
@@ -58,6 +59,8 @@ async def test_osrm_coordinates_and_alternatives(monkeypatch):
     assert routes[0].geometry.coordinates == list(map(tuple, coordinates))
     assert get.await_args.args[0].endswith("/77.594600,12.971600;77.604600,12.981600")
     assert get.await_args.kwargs["params"]["alternatives"] == "false"
+    assert get.await_args.kwargs["params"]["steps"] == "true"
+    assert routes[0].road_features is None
 
 
 @pytest.mark.asyncio
@@ -136,6 +139,69 @@ def _configure_endpoint(provider, db=None):
 
     app.dependency_overrides[get_db] = fake_db
     app.dependency_overrides[get_selected_routing_provider] = lambda: provider
+
+
+def _road_item():
+    nodes = [{"location": [80.63 + i * 0.001, 16.5], "bearings": [0, 90, 180],
+              "classes": ["toll"]} for i in range(5)]
+    return {"distance": 2000, "duration": 300,
+            "geometry": {"type": "LineString", "coordinates": [
+                [80.63, 16.5], [80.635, 16.500001], [80.64, 16.5], [80.64, 16.51]]},
+            "legs": [{"steps": [{"intersections": nodes + nodes[:1]}]}]}
+
+
+def test_road_details_filter_noise_and_duplicates():
+    item = _road_item()
+    features = assessment.road_features(item)
+    assert (features.sharp_bends, features.junctions, features.road_classes) == (1, 5, ["toll"])
+    item["legs"][0]["steps"][0]["intersections"][0]["bearings"] = None
+    assert assessment.road_features(item) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["ordinary", "tie", "truncated", "missing", "offline", "rain", "stale"])
+async def test_route_indicators(restore_app_overrides, monkeypatch, mode):
+    _configure_endpoint(routing.OSRMProvider())
+    monkeypatch.setattr(routing.settings, "OSRM_BASE_URL", "http://localhost:5000")
+    monkeypatch.setattr(assessment, "_rain_cache", {})
+    first, second = _road_item(), _road_item()
+    second["geometry"]["coordinates"][1][1] += 0.000001
+    provider = SimpleNamespace(json=lambda: {"code": "Ok", "routes": [first, second]},
+                               raise_for_status=lambda: None)
+    rain = SimpleNamespace(raise_for_status=lambda: None, json=lambda: {
+        "current": {"time": 0 if mode == "stale" else assessment.time.time(), "precipitation": 1.2},
+        "current_units": {"precipitation": "mm"}})
+    get = AsyncMock(side_effect=[provider, rain])
+    monkeypatch.setattr(AsyncClient, "get", get)
+    match = RouteHazardMatch(**vars(_hazard(source="yolo")), distance_from_route_meters=2)
+    evidence = RouteHazardQueryResult(hazards=[match], has_more=mode == "truncated",
+                                      missing_geometry_count=int(mode == "missing"))
+    empty = RouteHazardQueryResult(hazards=[], has_more=False, missing_geometry_count=0)
+    results = [SpatialServiceUnavailableError("offline") if mode == "offline" else evidence,
+               evidence if mode == "tie" else empty]
+    monkeypatch.setattr(spatial_service, "query_hazards_along_route", AsyncMock(side_effect=results))
+    weather = mode in {"rain", "stale"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/v1/routes/analyze", json={**REQUEST_BODY, "include_weather": weather})
+    assert response.status_code == 200
+    data = response.json()
+    a, b = [r["assessment"] for r in data["routes"]]
+    assert get.await_count == (2 if weather else 1)
+    if mode in {"truncated", "missing", "offline"}:
+        assert a is None and b is None and data["comparison_note"]
+        return
+    assert a["road_points"] == 2 and a["report_points"] == 6
+    assert a["rank"] == (1 if mode == "tie" else 2) and b["rank"] == 1
+    assert a["points"] == (11 if mode == "rain" else 8)
+    if mode == "rain":
+        assert get.await_args.kwargs["params"]["latitude"] == "16.5"
+        assert b["rain_mm"] == 1.2 and len(assessment._rain_cache) == 1
+        candidates = [RouteCandidate(**{k: r[k] for k in RouteCandidate.model_fields})
+                      for r in data["routes"]]
+        assert await assessment.route_rain(candidates) == [1.2, 1.2]
+        assert get.await_count == 2
+    if mode == "stale":
+        assert a["rain_mm"] is None and "excluded" in data["comparison_note"]
 
 
 @pytest.mark.asyncio
@@ -219,6 +285,9 @@ async def test_route_corridor_query_uses_geography_and_preserves_actual_hazard_f
     assert "st_distance" in query
     assert "geography" in query
     assert "geom is not null" in query
+    assert "st_makepoint(hazards.longitude, hazards.latitude)" in query
+    assert "st_setsrid" in query and "case when" in query
+    assert "is not true" in str(db.queries[0]).lower()
     assert result.has_more is False
     assert result.missing_geometry_count == 2
     assert len(result.hazards) == 1
@@ -341,6 +410,7 @@ async def test_route_analysis_success_includes_mock_warning_and_database_evidenc
     assert response.status_code == 200
     data = response.json()
     assert data["is_mock"] is True
+    assert all(r["assessment"] is None for r in data["routes"])
     assert all(r["historical_crash_areas"] == [] for r in data["routes"])
     assert any("Development fixture only" in warning for warning in data["warnings"])
     assert len(data["routes"]) == 2

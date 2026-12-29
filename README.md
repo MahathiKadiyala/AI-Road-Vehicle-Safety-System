@@ -241,7 +241,7 @@ To reproduce only when the artifact is missing, run `python -m app.ml.risk.recur
 
 ### Phase 14 — Driving routes
 
-Open **Plan a route**, select a start and destination on the map, then choose **Compare routes**. The app requests up to three options and displays available alternatives, duration, distance and active PostGIS reports within 30 m by default. The fewest-reports label requires complete query results and different counts. Reporting coverage varies.
+Open **Plan a route**, select a start and destination on the map, then choose **Compare routes**. The app requests up to three options and displays available alternatives, duration, distance and active PostGIS reports within 30 m by default. Reporting coverage varies.
 
 Set `ROUTING_PROVIDER=osrm` and `OSRM_BASE_URL` in the local backend environment. The development example uses the [FOSSGIS demo service](https://routing.openstreetmap.de/about.html), which logs submitted coordinates. Use one worker for the public demo and respect its usage policy. For private or production traffic configure your own OSRM driving server. No routing server starts automatically.
 
@@ -258,6 +258,27 @@ The map opens in Vijayawada. Use **Map area** to select the Andhra Pradesh overv
 Run `node frontend/tests/cityForecast.test.mjs` with Node 24 from the repository root to verify the forecasts. Run `npm run build` in `frontend` to check types and generate the production bundle.
 
 To exercise the real auth endpoints locally, run `python -m scripts.check_auth_workflows` from `backend` with the virtual environment active. The script uses a temporary PostgreSQL users table in a rolled-back transaction. No permanent test logins are created.
+
+### Phase 16 — Comparing route conditions
+
+Select **How this route scored** for the selected trip. The app highlights a unique lowest total and preserves OSRM order. Tied leaders share a rank. The first provider route stays selected on a tie. Fastest and shortest refer to the returned alternatives.
+
+These experimental weights measure indicators over the full trip and favour shorter journeys. They have no calibration against crash outcomes. A low score cannot establish safety or predict the probability of a crash.
+
+| Indicator | Points |
+| --- | --- |
+| Each distinct active report, low / medium / high / critical | 1 / 3 / 6 / 10 |
+| Each direction change of at least 45°, including junction turns | 1 |
+| Each complete group of five distinct intersections with three or more bearings | 1 |
+| Optional current precipitation at the approximate midpoint, dry / above zero but below 1 mm / at least 1 mm | 0 / 1 / 3 |
+
+The API uses [OSRM steps and full route geometry](https://project-osrm.org/docs/v5.24.0/api/). A local metric approximation simplifies the line at 5 m and skips segments under 12 m when counting turns. Road tags are informational. Posted speeds, traffic, historical sites and area forecasts are excluded. The route panel keeps historical overlaps separate. A reviewed YOLO finding enters the comparison through the normal geolocated hazard submission. Camera detections alone never become reports.
+
+Legacy reports with valid coordinates but no geometry use temporary PostGIS points during the read. Missing locations, truncated or failed queries, unknown severity, mock routes, missing road details, ferries and single routes suppress comparative scores. Nearby parallel roads can contribute reports. Missing reports do not imply an empty road.
+
+Weather is off by default. With `include_weather=true`, one request batches uncached midpoints rounded to 0.1° for [Open-Meteo](https://open-meteo.com/en/docs). A per-worker memory cache holds up to 128 grid cells for up to ten minutes. If any sample is missing or stale, all routes omit precipitation. The sample cannot describe conditions along an entire trip. Review provider terms before production use.
+
+Run `node frontend/tests/routeSelection.test.mjs` and `node frontend/tests/cityForecast.test.mjs` from the root. Run `python -m pytest -q` from the backend environment and `npm run build` from the frontend directory.
 
 ## 6. Windows Local Setup Instructions (PowerShell)
 

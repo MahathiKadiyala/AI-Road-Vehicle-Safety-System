@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.ap_crash_areas import historical_areas
+from app.core.route_assessment import rank_routes, route_rain
 from app.core.database import get_db
 from app.core.routing import (
     RoutingProvider,
@@ -81,6 +82,7 @@ async def analyze_routes(
     if provider.warning:
         response_warnings.append(provider.warning)
 
+    rain = await route_rain(routes) if request.include_weather and len(routes) > 1 else None
     analyzed_routes: List[AnalyzedRoute] = []
     for route in routes:
         try:
@@ -105,12 +107,12 @@ async def analyze_routes(
             )
         else:
             coverage_limitations = [
-                "Only records with PostGIS geometry and status reported, verified, or in_progress are included.",
+                "Active reports use stored geometry or a temporary point from valid coordinates.",
                 "An authority-assigned 'verified' status is a workflow label, not independent physical verification.",
             ]
             if query_result.missing_geometry_count:
                 coverage_limitations.append(
-                    f"{query_result.missing_geometry_count} hazard record(s) in the database have no geometry and cannot be located along this route."
+                    f"{query_result.missing_geometry_count} active report(s) have no usable location."
                 )
             if not query_result.hazards:
                 message = (
@@ -139,7 +141,11 @@ async def analyze_routes(
             )
         )
 
+    note = rank_routes(analyzed_routes, rain)
+    if request.include_weather and rain is None and any(r.assessment for r in analyzed_routes):
+        note = " ".join(filter(None, [note, "Weather unavailable. Rain excluded for all routes."]))
     return RouteAnalysisResponse(
+        comparison_note=note,
         provider_id=provider.provider_id,
         is_mock=provider.is_mock,
         corridor_width_meters=corridor_width,

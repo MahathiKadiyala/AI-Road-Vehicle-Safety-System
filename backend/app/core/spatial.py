@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Tuple, Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, cast
+from sqlalchemy import case, select, func, cast
 from geoalchemy2 import Geography
 from geoalchemy2.elements import WKTElement
 
@@ -137,7 +137,14 @@ class SpatialService:
             for longitude, latitude in coordinates
         ) + ")"
         route_geography = cast(WKTElement(line_wkt, srid=4326), Geography)
-        hazard_geography = cast(Hazard.geom, Geography)
+        # Legacy reports may predate geom. Never backfill or mutate them during a read.
+        usable_coordinates = (Hazard.latitude.between(-90, 90) &
+                              Hazard.longitude.between(-180, 180))
+        location = case(
+            (Hazard.geom.isnot(None), Hazard.geom),
+            (usable_coordinates, func.ST_SetSRID(func.ST_MakePoint(Hazard.longitude, Hazard.latitude), 4326)),
+        )
+        hazard_geography = cast(location, Geography)
         distance_column = func.ST_Distance(
             hazard_geography, route_geography
         ).label("distance_from_route_meters")
@@ -145,7 +152,8 @@ class SpatialService:
         try:
             missing_result = await db.execute(
                 select(func.count(Hazard.id)).where(
-                    Hazard.geom.is_(None), Hazard.status.in_(ROUTE_HAZARD_ACTIVE_STATUSES)
+                    Hazard.geom.is_(None), usable_coordinates.isnot(True),
+                    Hazard.status.in_(ROUTE_HAZARD_ACTIVE_STATUSES)
                 )
             )
             missing_geometry_count = int(missing_result.scalar() or 0)
@@ -153,7 +161,6 @@ class SpatialService:
             statement = (
                 select(Hazard, distance_column)
                 .where(
-                    Hazard.geom.isnot(None),
                     Hazard.status.in_(ROUTE_HAZARD_ACTIVE_STATUSES),
                     func.ST_DWithin(
                         hazard_geography,
