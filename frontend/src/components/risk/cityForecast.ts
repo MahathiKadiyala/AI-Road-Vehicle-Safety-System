@@ -13,6 +13,10 @@ export const regionalCrashes = [
     url: 'https://www.deccanchronicle.com/southern-states/andhra-pradesh/major-crimes-dip-recoveries-improve-in-tirupati-district-in-2025-1926842' },
   { area: 'Nellore district', 2024: 843, 2025: 928, source: 'Times of India',
     url: 'https://timesofindia.indiatimes.com/city/vijayawada/crime-rate-in-nellore-dist-goes-up-marginally/articleshow/126276233.cms' },
+  { area: 'Guntur district', 2024: 1044, 2025: 894, source: 'Deccan Chronicle',
+    url: 'https://www.deccanchronicle.com/southern-states/andhra-pradesh/guntur-posts-13-drop-in-crime-convictions-recoveries-rise-1927163' },
+  { area: 'Kurnool district', 2024: 547, 2025: 658, source: 'India Live',
+    url: 'https://indialive.net/kurnool-district-witnesses-slight-increase-in-crimes-in-2025/' },
 ];
 
 export function projectNextYear(previous: number, latest: number) {

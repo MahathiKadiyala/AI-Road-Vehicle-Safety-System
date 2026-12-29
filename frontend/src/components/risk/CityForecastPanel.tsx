@@ -1,4 +1,5 @@
 import { annualCrashes, regionalCrashes, projectNextYear } from './cityForecast';
+import { bandarSource, fitRates } from './bandarSites';
 
 export function CityForecastPanel() {
   return (
@@ -16,6 +17,12 @@ export function CityForecastPanel() {
           </div>
         ))}
       </div>
+      <details className="text-sm text-slate-700">
+        <summary className="text-teal-800">Machilipatnam · 7 selected sites</summary>
+        <p>About {Math.round(fitRates(6).total)} crashes across these sites combined, based on the
+          {' '}<a className="underline" href={bandarSource}>2020–2025 report</a>. Experimental estimate with
+          limited coverage. Excludes the rest of the city.</p>
+      </details>
       <details className="text-sm text-slate-700">
         <summary className="text-teal-800">State and district estimates</summary>
         <dl className="divide-y divide-slate-200">

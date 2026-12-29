@@ -14,8 +14,36 @@ Annual reported crashes from the Ministry of Road Transport and Highways, Road A
 | [Andhra Pradesh, MoRTH table 5.1](https://morth.gov.in/backend/documents/uploaded/Road%20Accidents%20in%20India%202025.pdf) | 19,557 | 19,374 | 19,191 |
 | [Tirupati district, Deccan Chronicle](https://www.deccanchronicle.com/southern-states/andhra-pradesh/major-crimes-dip-recoveries-improve-in-tirupati-district-in-2025-1926842) | 1,143 | 1,145 | 1,147 |
 | [Nellore district, Times of India](https://timesofindia.indiatimes.com/city/vijayawada/crime-rate-in-nellore-dist-goes-up-marginally/articleshow/126276233.cms) | 843 | 928 | 1,013 |
+| [Guntur district, Deccan Chronicle](https://www.deccanchronicle.com/southern-states/andhra-pradesh/guntur-posts-13-drop-in-crime-convictions-recoveries-rise-1927163) | 1,044 | 894 | 744 |
+| [Kurnool district, India Live](https://indialive.net/kurnool-district-witnesses-slight-increase-in-crimes-in-2025/) | 547 | 658 | 769 |
 
-The two district series come from reporting on year-end police reviews. They have only two observations here, so no backtest is available for them. Reporting cutoffs, boundaries and counting practices may differ. Each projection assumes the same reporting area and definition in 2026. State figures overlap smaller areas.
+Guntur totals combine fatal and non-fatal cases (429 + 615 and 322 + 572). Kurnool reports 270 + 277 and 278 + 380.
+
+The four district series come from reporting on year-end police reviews. They have only two observations here, so no backtest is available for them. Reporting cutoffs, boundaries and counting practices may differ. Each projection assumes the same reporting area and definition in 2026. State figures overlap smaller areas.
+
+## Machilipatnam site estimates
+
+The [Bandar Town report](https://www.scribd.com/document/1013326596/IRC131-BlackSpot-Report-BandarTown)
+provides seven selected site coordinates in table 7.2 and annual counts in table 3.1.
+The annual totals sum to 80. The cover and inventory disagree on fatalities, so severity
+is excluded. The underlying FIRs and point locations have not been independently verified.
+The entries are representative points, not GPS traces of individual crashes or road geometries.
+
+The experimental Poisson model in `frontend/src/components/risk/bandarSites.ts` assumes
+equal annual observation periods. Each fitted annual rate is the mean of prior counts.
+The pooled baseline gives all sites the same rate. Each test uses only earlier years for fitting.
+
+| Test year | Site mean absolute error | Pooled mean absolute error |
+| --- | ---: | ---: |
+| 2024 | 1.96 | 1.18 |
+| 2025 | 1.43 | 1.16 |
+
+Errors are crashes per site. Selection used the entire reporting period, so these retrospective
+checks cannot establish performance on unseen roads. Only the pooled 2026 total is displayed
+(80 divided by six years, rounded to 13). The route panel shows historical proximity within
+approximately 100 metres, an interface choice that can include adjacent roads. No estimates
+affect ranking. Scores require independently validated coverage including comparison roads,
+geometry and exposure. Review source permissions before any broader reuse.
 
 ## Exploratory check
 

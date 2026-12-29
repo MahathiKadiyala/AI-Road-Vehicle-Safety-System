@@ -1,7 +1,8 @@
 import { MapResizeHandler } from './MapContainer';
 import { placeAt } from '../../locations';
 import type { Hazard } from '../../types';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { bandarSource, nearbyBandarSites } from '../risk/bandarSites';
 import { ZoomControl, CircleMarker, MapContainer, Polyline, Popup, Rectangle, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { ArrowDownUp, LocateFixed, Route } from 'lucide-react';
 import { compareRoutes, getApiErrorMessage, type RouteComparison, type RoutePoint } from '../../services/api';
@@ -33,6 +34,8 @@ export function RoutePlanner({ start, home = false, hazards = [] }: {start: Rout
   const [busy, setBusy] = useState(false);
   const selected = result?.routes[index];
   const areas = selected?.historical_crash_areas ?? [];
+  const sites = useMemo(() => selected && !result?.is_mock && !selected.is_mock
+    ? nearbyBandarSites(selected.geometry.coordinates) : [], [selected, result]);
   const clear = () => { setResult(null); setError(''); setIndex(0); };
   function choose(point: RoutePoint) {
     if (busy) return;
@@ -109,6 +112,10 @@ export function RoutePlanner({ start, home = false, hazards = [] }: {start: Rout
           <a className="underline" href="https://doi.org/10.1007/s12145-024-01271-0" target="_blank" rel="noreferrer">NH16 study, 2014–2016</a>.
           {' '}Shading marks approximate historical areas. It cannot establish current road risk or safety elsewhere.
         </p>}
+      {sites.length > 0 && <p className="text-sm text-amber-950">
+        Within about 100 m of <a className="underline" href={bandarSource}>reported sites, 2020–2025</a>
+        {' · '}{sites.join(', ')}. Approximate locations only. Current road risk is unknown.
+      </p>}
       {selected?.hazard_evidence.hazards?.map(h=><p key={h.id} className="text-sm break-words">{h.title} · {h.severity}</p>)}
     </section>}
     </div>

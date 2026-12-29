@@ -33,6 +33,7 @@ export interface RouteComparison {
   corridor_width_meters: number;
   routes: Array<{
     route_id: string;
+    is_mock: boolean;
     distance_meters: number;
     estimated_duration_seconds: number;
     geometry: { coordinates: [number, number][] };
